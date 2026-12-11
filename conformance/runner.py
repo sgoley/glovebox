@@ -171,7 +171,7 @@ def run_conformance(
     substrate_name: str,
     *,
     container: bool = False,
-    image: str = "clean-room:core",
+    image: str = "glovebox:core",
     report_path: str | Path | None = None,
     root_dir: str | Path | None = None,
     mutation_injector: Callable[[DuckDBLocalSubstrate, str], None] | None = None,
@@ -186,7 +186,7 @@ def run_conformance(
 
     temporary_root = None
     if root_dir is None:
-        temporary_root = tempfile.TemporaryDirectory(prefix="cleanroom-conformance-")
+        temporary_root = tempfile.TemporaryDirectory(prefix="glovebox-conformance-")
         root = Path(temporary_root.name)
     else:
         root = Path(root_dir)
@@ -336,10 +336,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--container",
         action="store_true",
-        help="Also verify OS boundaries inside the hardened Clean Room container",
+        help="Also verify OS boundaries inside the hardened Glovebox container",
     )
     parser.add_argument(
-        "--image", default="clean-room:core", help="Container image for --container"
+        "--image", default="glovebox:core", help="Container image for --container"
     )
     parser.add_argument("--report", type=Path, help="Optional JSON report output path")
     parser.add_argument(

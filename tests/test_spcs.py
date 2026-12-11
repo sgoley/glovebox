@@ -5,10 +5,10 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from cleanroom.adapters.snowflake import SnowflakeEngineAdapter, detect_spcs_environment
-from cleanroom.cli import main
-from cleanroom.manifest import CleanRoomManifest, validate_manifest_dict
-from cleanroom.spcs import render_spcs_bundle
+from glovebox.adapters.snowflake import SnowflakeEngineAdapter, detect_spcs_environment
+from glovebox.cli import main
+from glovebox.manifest import GloveboxManifest, validate_manifest_dict
+from glovebox.spcs import render_spcs_bundle
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,14 +41,14 @@ def snowflake_manifest(spcs: dict | None = None, **profile_overrides) -> dict:
     }
 
 
-def manifest(data: dict) -> CleanRoomManifest:
+def manifest(data: dict) -> GloveboxManifest:
     assert validate_manifest_dict(data) == []
-    return CleanRoomManifest.model_validate(data)
+    return GloveboxManifest.model_validate(data)
 
 
 def test_schema_sync_byte_for_byte() -> None:
-    assert (ROOT / "src/cleanroom/cleanroom.schema.json").read_bytes() == (
-        ROOT / "spec/cleanroom.schema.json"
+    assert (ROOT / "src/glovebox/glovebox.schema.json").read_bytes() == (
+        ROOT / "spec/glovebox.schema.json"
     ).read_bytes()
 
 
@@ -59,7 +59,7 @@ def test_spcs_config_valid_snowflake_profile() -> None:
     assert profile.spcs is not None
     assert profile.spcs.topology == "two-service"
     assert profile.spcs.execution_mode == "job-service"
-    assert profile.spcs.compute_pool == "CLEANROOM_POOL"
+    assert profile.spcs.compute_pool == "GLOVEBOX_POOL"
 
 
 @pytest.mark.parametrize("engine", ["duckdb", "bigquery"])
@@ -69,7 +69,7 @@ def test_spcs_config_rejected_on_non_snowflake(engine: str) -> None:
     profile["engine"] = engine
     profile["mode"] = "hermetic"
     with pytest.raises(ValidationError, match="spcs configuration is only valid"):
-        CleanRoomManifest.model_validate(data)
+        GloveboxManifest.model_validate(data)
 
 
 def test_spcs_oauth_rejected_on_non_snowflake() -> None:
@@ -77,18 +77,18 @@ def test_spcs_oauth_rejected_on_non_snowflake() -> None:
     data["profiles"]["snow"]["engine"] = "duckdb"
     data["profiles"]["snow"]["mode"] = "hermetic"
     with pytest.raises(ValidationError, match="spcs-oauth auth is only valid"):
-        CleanRoomManifest.model_validate(data)
+        GloveboxManifest.model_validate(data)
 
 
 def test_external_access_integrations_rejected_with_network_none() -> None:
     data = snowflake_manifest({"externalAccessIntegrations": ["ALLOWED_ENDPOINTS"]})
     with pytest.raises(ValidationError, match="externalAccessIntegrations requires network"):
-        CleanRoomManifest.model_validate(data)
+        GloveboxManifest.model_validate(data)
 
 
 def test_render_two_service_job_service_bundle() -> None:
     parsed = manifest(snowflake_manifest({"topology": "two-service"}))
-    bundle = render_spcs_bundle(parsed, "snow", image_ref="/repo/cleanroom:abc")
+    bundle = render_spcs_bundle(parsed, "snow", image_ref="/repo/glovebox:abc")
 
     assert bundle.topology == "two-service"
     assert sorted(bundle.specs) == ["harness_spec.yaml", "sandbox_spec.yaml"]
@@ -97,16 +97,16 @@ def test_render_two_service_job_service_bundle() -> None:
     harness_container = harness["spec"]["containers"][0]
     sandbox_container = sandbox["spec"]["containers"][0]
 
-    assert harness_container["image"] == "/repo/cleanroom:abc"
-    assert harness_container["env"]["CLEANROOM_SELFTEST"] == "1"
-    assert harness_container["env"]["CLEANROOM_REQUIRE_RO_FIXTURES"] == "1"
-    assert harness_container["env"]["CLEANROOM_TIMEZONE"] == "America/New_York"
-    assert harness_container["env"]["CLEANROOM_AS_OF"] == "2024-02-03T04:05:06+00:00"
+    assert harness_container["image"] == "/repo/glovebox:abc"
+    assert harness_container["env"]["GLOVEBOX_SELFTEST"] == "1"
+    assert harness_container["env"]["GLOVEBOX_REQUIRE_RO_FIXTURES"] == "1"
+    assert harness_container["env"]["GLOVEBOX_TIMEZONE"] == "America/New_York"
+    assert harness_container["env"]["GLOVEBOX_AS_OF"] == "2024-02-03T04:05:06+00:00"
     assert harness_container["resources"]["limits"] == {"memory": "1024Mi", "cpu": "2"}
     assert harness["spec"]["endpoints"] == [
         {"name": "governed-tools", "port": 8080, "public": False}
     ]
-    assert sandbox_container["env"]["CLEANROOM_HARNESS_URL"] == "http://cleanroom-harness:8080"
+    assert sandbox_container["env"]["GLOVEBOX_HARNESS_URL"] == "http://glovebox-harness:8080"
 
     for document in (harness, sandbox):
         container = document["spec"]["containers"][0]
@@ -115,22 +115,22 @@ def test_render_two_service_job_service_bundle() -> None:
         assert mounts["fixtures"]["mountPath"] == "/fixtures"
         assert mounts["state"]["mountPath"] == "/state"
         volumes = {item["name"]: item for item in document["spec"]["volumes"]}
-        assert volumes["fixtures"]["source"] == "@CLEANROOM_FIXTURES"
-        assert volumes["artifacts"]["source"] == "@CLEANROOM_ARTIFACTS"
+        assert volumes["fixtures"]["source"] == "@GLOVEBOX_FIXTURES"
+        assert volumes["artifacts"]["source"] == "@GLOVEBOX_ARTIFACTS"
 
     sql = bundle.deploy_sql
     assert "useCortexInference=true" in sql
     assert "topology=two-service executionMode=job-service" in sql
-    assert "CREATE IMAGE REPOSITORY IF NOT EXISTS CLEANROOM_IMAGE_REPOSITORY;" in sql
+    assert "CREATE IMAGE REPOSITORY IF NOT EXISTS GLOVEBOX_IMAGE_REPOSITORY;" in sql
     assert (
-        "CREATE STAGE IF NOT EXISTS CLEANROOM_FIXTURES "
+        "CREATE STAGE IF NOT EXISTS GLOVEBOX_FIXTURES "
         "ENCRYPTION = (TYPE = 'SNOWFLAKE_SSE');" in sql
     )
-    assert "CREATE COMPUTE POOL IF NOT EXISTS CLEANROOM_POOL" in sql
-    assert "CREATE ROLE IF NOT EXISTS CLEANROOM_SERVICE_ROLE;" in sql
-    assert "CREATE ROLE IF NOT EXISTS CLEANROOM_SANDBOX_ROLE;" in sql
-    assert "GRANT CREATE DATABASE ON ACCOUNT TO ROLE CLEANROOM_SERVICE_ROLE;" in sql
-    assert "No warehouse grants are made to CLEANROOM_SANDBOX_ROLE" in sql
+    assert "CREATE COMPUTE POOL IF NOT EXISTS GLOVEBOX_POOL" in sql
+    assert "CREATE ROLE IF NOT EXISTS GLOVEBOX_SERVICE_ROLE;" in sql
+    assert "CREATE ROLE IF NOT EXISTS GLOVEBOX_SANDBOX_ROLE;" in sql
+    assert "GRANT CREATE DATABASE ON ACCOUNT TO ROLE GLOVEBOX_SERVICE_ROLE;" in sql
+    assert "No warehouse grants are made to GLOVEBOX_SANDBOX_ROLE" in sql
     assert "EXECUTE JOB SERVICE" in sql
     assert "EXTERNAL_ACCESS_INTEGRATIONS" not in sql
     assert "CREATE TASK IF NOT EXISTS" in sql
@@ -145,8 +145,8 @@ def test_render_single_service_long_running_with_allowlisted_eai() -> None:
             "topology": "single-service",
             "executionMode": "long-running",
             "externalAccessIntegrations": ["ALLOWED_ENDPOINTS"],
-            "imageRepository": "CLEANROOM_DB.PUBLIC.IMAGES",
-            "warehouse": "CLEANROOM_WH",
+            "imageRepository": "GLOVEBOX_DB.PUBLIC.IMAGES",
+            "warehouse": "GLOVEBOX_WH",
         },
         network="allowlist",
         allowlist=["example.com"],
@@ -158,10 +158,52 @@ def test_render_single_service_long_running_with_allowlisted_eai() -> None:
     assert list(bundle.specs) == ["service_spec.yaml"]
     assert yaml.safe_load(bundle.specs["service_spec.yaml"])["spec"]["containers"]
     sql = bundle.deploy_sql
-    assert "CREATE SERVICE IF NOT EXISTS CLEANROOM_SNOW" in sql
+    assert "CREATE SERVICE IF NOT EXISTS GLOVEBOX_SNOW" in sql
     assert "EXTERNAL_ACCESS_INTEGRATIONS = (ALLOWED_ENDPOINTS)" in sql
-    assert "CREATE IMAGE REPOSITORY IF NOT EXISTS CLEANROOM_DB.PUBLIC.IMAGES;" in sql
-    assert "/cleanroom_db.public.images/cleanroom-harness:latest" in sql
+    assert "CREATE IMAGE REPOSITORY IF NOT EXISTS GLOVEBOX_DB.PUBLIC.IMAGES;" in sql
+    assert "/glovebox_db/public/images/glovebox-harness:latest" in sql
+
+
+@pytest.mark.parametrize(
+    ("image_repository", "expected_sql", "expected_image"),
+    [
+        (
+            "/GLOVEBOX_DB/GLOVEBOX_SCHEMA/GLOVEBOX_IMAGES",
+            "GLOVEBOX_DB.GLOVEBOX_SCHEMA.GLOVEBOX_IMAGES",
+            "/glovebox_db/glovebox_schema/glovebox_images/glovebox-harness:latest",
+        ),
+        (
+            "GLOVEBOX_DB.GLOVEBOX_SCHEMA.GLOVEBOX_IMAGES",
+            "GLOVEBOX_DB.GLOVEBOX_SCHEMA.GLOVEBOX_IMAGES",
+            "/glovebox_db/glovebox_schema/glovebox_images/glovebox-harness:latest",
+        ),
+    ],
+)
+def test_image_repository_accepts_spcs_path_and_dot_forms(
+    image_repository: str, expected_sql: str, expected_image: str
+) -> None:
+    parsed = manifest(snowflake_manifest({"imageRepository": image_repository}))
+    bundle = render_spcs_bundle(parsed, "snow")
+
+    harness = yaml.safe_load(bundle.specs["harness_spec.yaml"])
+    assert harness["spec"]["containers"][0]["image"] == expected_image
+    assert f"CREATE IMAGE REPOSITORY IF NOT EXISTS {expected_sql};" in bundle.deploy_sql
+    assert f"GRANT READ ON IMAGE REPOSITORY {expected_sql} TO ROLE" in bundle.deploy_sql
+
+
+@pytest.mark.parametrize(
+    "image_repository",
+    [
+        "/GLOVEBOX_DB//GLOVEBOX_IMAGES",
+        "/GLOVEBOX_DB/GLOVEBOX_SCHEMA/GLOVEBOX_IMAGES/EXTRA",
+        "GLOVEBOX_DB..GLOVEBOX_IMAGES",
+        "/GLOVEBOX_DB/GLOVEBOX_SCHEMA/BAD-REPO",
+    ],
+)
+def test_image_repository_rejects_unsafe_or_malformed_segments(image_repository: str) -> None:
+    parsed = manifest(snowflake_manifest({"imageRepository": image_repository}))
+    with pytest.raises(ValueError, match="imageRepository|image repository segment"):
+        render_spcs_bundle(parsed, "snow")
 
 
 def test_render_rejects_missing_and_non_snowflake_profiles() -> None:
@@ -203,7 +245,7 @@ def write_manifest(path: Path, data: dict) -> Path:
 
 
 def test_spcs_render_cli_writes_out_dir(tmp_path: Path, capsys) -> None:
-    manifest_path = write_manifest(tmp_path / "cleanroom.yaml", snowflake_manifest({}))
+    manifest_path = write_manifest(tmp_path / "glovebox.yaml", snowflake_manifest({}))
     out_dir = tmp_path / "rendered"
     result = main(
         ["spcs", "render", str(manifest_path), "--profile", "snow", "--out-dir", str(out_dir)]
@@ -218,7 +260,7 @@ def test_spcs_render_cli_writes_out_dir(tmp_path: Path, capsys) -> None:
 
 
 def test_spcs_render_cli_prints_stdout(tmp_path: Path, capsys) -> None:
-    manifest_path = write_manifest(tmp_path / "cleanroom.yaml", snowflake_manifest({}))
+    manifest_path = write_manifest(tmp_path / "glovebox.yaml", snowflake_manifest({}))
     assert main(["spcs", "render", str(manifest_path), "--profile", "snow"]) == 0
     output = capsys.readouterr().out
     assert "--- harness_spec.yaml ---" in output

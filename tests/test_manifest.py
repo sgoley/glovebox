@@ -4,8 +4,8 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from cleanroom.manifest import (
-    CleanRoomManifest,
+from glovebox.manifest import (
+    GloveboxManifest,
     OrphanSweepPolicy,
     ToolPolicy,
     UpstreamSnapshot,
@@ -37,7 +37,7 @@ def minimal_manifest(name: str = "unit-test") -> dict:
 
 
 def test_pydantic_parses_camel_case_aliases() -> None:
-    manifest = CleanRoomManifest.model_validate(minimal_manifest())
+    manifest = GloveboxManifest.model_validate(minimal_manifest())
     assert manifest.spec_version == "v1alpha1"
     assert manifest.default_profile == "local"
     assert manifest.profiles["local"].limits is not None
@@ -110,7 +110,7 @@ def test_invalid_unknown_field_is_rejected(tmp_path: Path) -> None:
     assert any("additional" in error.lower() for error in validate_manifest_dict(data))
 
     write(tmp_path / "invalid.yaml", data)
-    with pytest.raises(ValueError, match="Invalid Clean Room manifest"):
+    with pytest.raises(ValueError, match="Invalid Glovebox manifest"):
         load_manifest(tmp_path / "invalid.yaml")
 
 
@@ -167,7 +167,7 @@ def test_orphan_sweep_policy_defaults_and_profile_wiring() -> None:
         "namespacePrefix": "_sandbox_test",
         "maxAgeMinutes": 30,
     }
-    manifest = CleanRoomManifest.model_validate(data)
+    manifest = GloveboxManifest.model_validate(data)
     assert manifest.profiles["local"].orphan_sweep is not None
     assert manifest.profiles["local"].orphan_sweep.namespace_prefix == "_sandbox_test"
 
@@ -187,7 +187,7 @@ def test_manifest_wires_upstream_snapshots_and_effective_tool_policy() -> None:
         "allowLiveUpstreamApis": False,
         "allowedAgentTools": ["inspect_upstream_snapshot", "run_tests"],
     }
-    manifest = CleanRoomManifest.model_validate(data)
+    manifest = GloveboxManifest.model_validate(data)
     assert manifest.upstream_snapshots[0].id == "airflow-context"
     assert manifest.tool_policy is not None
     assert manifest.effective_tool_policy.allowed_agent_tools == [
@@ -196,7 +196,7 @@ def test_manifest_wires_upstream_snapshots_and_effective_tool_policy() -> None:
     ]
 
     data.pop("toolPolicy")
-    manifest = CleanRoomManifest.model_validate(data)
+    manifest = GloveboxManifest.model_validate(data)
     assert manifest.tool_policy is None
     assert manifest.effective_tool_policy.mode == "governed-tools-only"
 
@@ -244,7 +244,7 @@ def agents_data() -> dict:
 
 
 def test_agents_config_parses_aliases_defaults_and_prompts() -> None:
-    manifest = CleanRoomManifest.model_validate(agents_data())
+    manifest = GloveboxManifest.model_validate(agents_data())
     assert manifest.agents is not None
     assert manifest.agents.topology == "dual-layer"
     director = manifest.agents.director
@@ -275,7 +275,7 @@ def test_runtime_guardrail_and_agent_budget_aliases():
     data["agents"]["budgets"] = {"taskMaxTokens": 2000, "wrapUpReserveTokens": 100}
     data["agents"]["projection"] = {"lineageDepth": 2, "maxFacts": 3, "maxSnapshots": 4}
     data["agents"]["director"]["fallbackModels"] = ["backup"]
-    manifest = CleanRoomManifest.model_validate(data)
+    manifest = GloveboxManifest.model_validate(data)
     assert manifest.effective_tool_policy.untrusted_boundary is False
     assert manifest.effective_tool_policy.spill_max_bytes == 4096
     assert manifest.agents.budgets.task_max_tokens == 2000
@@ -287,28 +287,28 @@ def test_budget_reserve_must_be_below_task_cap():
     data = agents_data()
     data["agents"]["budgets"] = {"taskMaxTokens": 1000, "wrapUpReserveTokens": 1000}
     with pytest.raises(ValidationError, match="wrapUpReserveTokens"):
-        CleanRoomManifest.model_validate(data)
+        GloveboxManifest.model_validate(data)
 
 
 def test_agents_reject_director_privilege_escalation() -> None:
     data = agents_data()
     data["agents"]["director"]["allowedTools"].append("bounded_readonly_query")
     with pytest.raises(ValidationError, match="outside.*allowedAgentTools"):
-        CleanRoomManifest.model_validate(data)
+        GloveboxManifest.model_validate(data)
 
 
 def test_agents_reject_worker_privilege_escalation() -> None:
     data = agents_data()
     data["agents"]["workers"]["retriever"]["allowedTools"].append("bounded_readonly_query")
     with pytest.raises(ValidationError, match="outside.*allowedAgentTools"):
-        CleanRoomManifest.model_validate(data)
+        GloveboxManifest.model_validate(data)
 
 
 def test_read_only_worker_rejects_writable_paths() -> None:
     data = agents_data()
     data["agents"]["workers"]["retriever"]["writablePaths"] = ["/workspace"]
     with pytest.raises(ValidationError, match="read-only but declares writablePaths"):
-        CleanRoomManifest.model_validate(data)
+        GloveboxManifest.model_validate(data)
 
 
 @pytest.mark.parametrize("tool", ["run_transform", "checkpoint_save", "checkpoint_restore"])
@@ -317,4 +317,4 @@ def test_read_only_worker_rejects_mutating_tools(tool: str) -> None:
     data["toolPolicy"]["allowedAgentTools"].extend(["checkpoint_save", "checkpoint_restore"])
     data["agents"]["workers"]["retriever"]["allowedTools"] = [tool]
     with pytest.raises(ValidationError, match="read-only but declares mutating tools"):
-        CleanRoomManifest.model_validate(data)
+        GloveboxManifest.model_validate(data)

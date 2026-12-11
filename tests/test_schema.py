@@ -3,7 +3,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-from cleanroom.manifest import validate_manifest_dict
+from glovebox.manifest import validate_manifest_dict
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,13 +22,13 @@ VALID_MANIFEST = {
 
 
 def test_packaged_schema_matches_spec_byte_for_byte() -> None:
-    spec = ROOT / "spec" / "cleanroom.schema.json"
-    packaged = ROOT / "src" / "cleanroom" / "cleanroom.schema.json"
+    spec = ROOT / "spec" / "glovebox.schema.json"
+    packaged = ROOT / "src" / "glovebox" / "glovebox.schema.json"
     assert packaged.read_bytes() == spec.read_bytes()
 
 
 def test_schema_is_valid_draft_2020_12() -> None:
-    schema = json.loads((ROOT / "spec" / "cleanroom.schema.json").read_text(encoding="utf-8"))
+    schema = json.loads((ROOT / "spec" / "glovebox.schema.json").read_text(encoding="utf-8"))
     Draft202012Validator.check_schema(schema)
 
 
@@ -52,6 +52,6 @@ def test_inline_invalid_manifest_reports_structured_errors() -> None:
 def test_example_manifests_validate_when_present() -> None:
     import yaml
 
-    for example in sorted((ROOT / "examples").glob("*/cleanroom.yaml")):
+    for example in sorted((ROOT / "examples").glob("*/glovebox.yaml")):
         data = yaml.safe_load(example.read_text(encoding="utf-8"))
         assert validate_manifest_dict(data) == [], str(example)

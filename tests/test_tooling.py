@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from cleanroom.manifest import ToolPolicy
-from cleanroom.protocols.tooling import (
+from glovebox.manifest import ToolPolicy
+from glovebox.protocols.tooling import (
     GovernedTool,
     ToolInvocation,
     ToolPolicyViolationError,
@@ -82,12 +82,12 @@ def test_registry_frames_string_output_and_spills_large_payload(tmp_path: Path) 
         name = "preview_sample"
 
         def invoke(self, invocation):
-            return ToolResult(self.name, True, "CLEANROOM_DATA" + "x" * 1100)
+            return ToolResult(self.name, True, "GLOVEBOX_DATA" + "x" * 1100)
 
     registry = ToolRegistry(policy, audit_log_path=tmp_path / "audit.jsonl")
     registry.register(TextTool())
     result = registry.invoke(ToolInvocation("preview_sample"))
     assert result.metadata["spill"]["byte_count"] > 1024
     assert "framed_output" in result.metadata
-    assert result.metadata["framed_output"].count("CLEANROOM_DATA") == 2
-    assert "cleanroom-data-marker-removed" in result.metadata["framed_output"]
+    assert result.metadata["framed_output"].count("GLOVEBOX_DATA") == 2
+    assert "glovebox-data-marker-removed" in result.metadata["framed_output"]

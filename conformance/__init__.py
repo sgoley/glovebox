@@ -1,1 +1,1 @@
-"""Live-substrate conformance suite for Clean Room."""
+"""Live-substrate conformance suite for Glovebox."""

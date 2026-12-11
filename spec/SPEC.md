@@ -1,16 +1,16 @@
-# Clean Room Specification (`v1alpha1`)
+# Glovebox Specification (`v1alpha1`)
 
-**Clean Room** is an open, composable sandbox definition for data engineering workloads and AI coding agents.
+**Glovebox** is an open, composable sandbox definition for data engineering workloads and AI coding agents.
 
 Unlike general-purpose code sandboxes—where all state lives inside a Git repository—data engineering requires explicit abstractions for **out-of-band state**, **logical time**, **representative & sanitized data**, **blast-radius guardrails**, and **data-aware verification**.
 
-This document defines the abstract object model and contract for Clean Room manifests (`cleanroom.yaml`), OCI images, and pluggable adapters.
+This document defines the abstract object model and contract for Glovebox manifests (`glovebox.yaml`), OCI images, and pluggable adapters.
 
 ---
 
 ## Design Principles
 
-1. **Abstract core, concrete overlays.** The public specification and base OCI images contain zero organization-specific logic. Downstream repositories extend the core image and provide their own `cleanroom.yaml` (plus optional private overlays).
+1. **Abstract core, concrete overlays.** The public specification and base OCI images contain zero organization-specific logic. Downstream repositories extend the core image and provide their own `glovebox.yaml` (plus optional private overlays).
 2. **Hermetic by default.** Network access is disabled (`network: none`), credentials never live inside the sandbox container, and local engines run with locked-down security settings.
 3. **Engine-agnostic carve-out lifecycle.** Every backend—whether an in-container DuckDB carve-out or a zero-copy cloud warehouse clone—implements the same lifecycle contract:
    `provision → seed → checkpoint → reset → teardown` plus scheduled `sweep_orphans` to reclaim namespaces left behind by crashes or timeouts.
@@ -24,7 +24,7 @@ This document defines the abstract object model and contract for Clean Room mani
 ## The 8 Abstraction Layers
 
 ### 1. Runtime & Composable Features (`runtime`)
-- **Slim core image:** Minimal Linux userland, non-root user, `uv` + slim Python, hardened DuckDB, `sqlglot`, and the `cleanroom` CLI.
+- **Slim core image:** Minimal Linux userland, non-root user, `uv` + slim Python, hardened DuckDB, `sqlglot`, and the `glovebox` CLI.
 - **Composable features:** Transformation engines (`dbt-core`, `sqlmesh`), dialect adapters (`dbt-bigquery`, `dbt-snowflake`, `dbt-postgres`), linters (`sqlfluff`), and orchestrator shims are added as opt-in layers.
 - **Standard mount contract:**
   - `/workspace` — project repository (read-write or scoped per `agentSlot`)
@@ -48,7 +48,7 @@ Each profile selects an `engine` (`duckdb`, `postgres`, `bigquery`, `snowflake`,
 - **PII policy:** Declarative column rules (`salted_hash`, `redact`, `format_preserving_fake`, `date_shift`, `drop`) enforced *prior* to data materialization in the sandbox.
 
 ### 4. Logical Clock & Multi-Tick Replay (`time`)
-- **`asOf` & `timezone`:** Sets a deterministic logical clock exposed via `CLEANROOM_AS_OF` and `CLEANROOM_TIMEZONE`, propagated to orchestrator shims and SQL macro overrides.
+- **`asOf` & `timezone`:** Sets a deterministic logical clock exposed via `GLOVEBOX_AS_OF` and `GLOVEBOX_TIMEZONE`, propagated to orchestrator shims and SQL macro overrides.
 - **`ticks`:** Ordered list of logical timestamps paired with incremental fixture drops, enabling tests of incremental models, SCD Type 2 snapshots, late-arriving facts, and backfill idempotency.
 
 ### 5. Orchestrator & External Dependency Shims (`shims`)
@@ -59,9 +59,9 @@ Each profile selects an `engine` (`duckdb`, `postgres`, `bigquery`, `snowflake`,
 ### 6. Security, Credentials, Governed Tools & Cost Guardrails (`toolPolicy`, `upstreamSnapshots`, `profiles.<name>.limits`)
 - **Zero-secret container boundary:** `auth: host-broker` or `proxy-injected` keeps warehouse credentials outside the sandbox container.
 - **Governed tool boundary (`toolPolicy`):** Defaults to `mode: governed-tools-only` (`allowRawSql: false`, `allowLiveUpstreamApis: false`, `untrustedBoundary: true`, `requireReceiptsForCompletion: true`). Deterministic provisioning, snapshot collection, teardown, and orphan sweeps are owned exclusively by the trusted harness (`harnessOwnedActions`); agents only invoke allowlisted, typed, audited tools (`allowedAgentTools`, e.g., via MCP / Gateway).
-- **Code-owned untrusted data envelopes (`untrustedBoundary`):** Untrusted tool outputs, warehouse samples, upstream snapshots, and worker handbacks are framed by application code—never inside editable prompts—between per-message random-nonce markers (`[[CLEANROOM_DATA nonce=<hex>]] ... [[END_CLEANROOM_DATA nonce=<hex>]]`) with stem neutralization, hardening against indirect prompt injection. Large outputs exceeding `spillMaxBytes` spill to `/artifacts/spill/` with a compact digest returned inline.
+- **Code-owned untrusted data envelopes (`untrustedBoundary`):** Untrusted tool outputs, warehouse samples, upstream snapshots, and worker handbacks are framed by application code—never inside editable prompts—between per-message random-nonce markers (`[[GLOVEBOX_DATA nonce=<hex>]] ... [[END_GLOVEBOX_DATA nonce=<hex>]]`) with stem neutralization, hardening against indirect prompt injection. Large outputs exceeding `spillMaxBytes` spill to `/artifacts/spill/` with a compact digest returned inline.
 - **Behavioral circuit breakers (`failLoopThreshold`, `antiPollThreshold`):** Identical repeated tool failures trip a fail-loop breaker (`FailLoopError`), and excessive unchanged status polling trips an anti-poll guard (`AntiPollError`).
-- **Fail-closed startup self-test (`cleanroom selftest`):** Container entrypoints verify non-root execution, DuckDB's 4 lock flags, zero leaked credential environment variables, and (when configured) read-only `/fixtures` before launching workloads.
+- **Fail-closed startup self-test (`glovebox selftest`):** Container entrypoints verify non-root execution, DuckDB's 4 lock flags, zero leaked credential environment variables, and (when configured) read-only `/fixtures` before launching workloads.
 - **Pre-launch read-only upstream snapshots (`upstreamSnapshots`):** At launch time, the host harness pulls bounded operational context (e.g., recent Airflow/Dagster/Prefect runs, dbt `manifest.json`/`run_results.json`/`catalog.json`, warehouse `information_schema` metadata), redacts sensitive fields, and mounts them read-only under `/fixtures/snapshots/`.
 - **Carve-out TTL & orphan sweeps (`orphanSweep`):** Ephemeral clones/namespaces carry mandatory TTLs and a namespace prefix so scheduled sweeps reclaim leaked resources after container crashes or timeouts.
 - **Hard limits:** Memory, CPU threads, statement timeout, `maxBytesBilled`, `maxTotalBytesBilled`, and `maxQueries`.
@@ -76,21 +76,21 @@ Declarative verification gates:
 
 ### 8. Checkpointing, Dual-Graph Coverage & Dual-Layer Agent Orchestration (`agents`)
 - **Checkpointing:** Adapters support named checkpoints (`checkpoint(name)` / `restore(name)`) over an immutable seeded baseline so humans, CI jobs, or iterative agents can branch and rewind state cheaply.
-- **Dual-graph model & intent-scoped projections (`agents.projection`):** Clean Room separates the **program-owned Catalog/Lineage Asset Graph** (models, tables, columns, DAGs) from the **per-run Intent/Evidence Graph** (`goal → intent → fact → receipt`), linked via asset anchors to maintain an objective coverage ledger (tested vs. uncovered downstream assets). Workers launch with bounded, intent-scoped lineage projections (`lineageDepth`, `maxFacts`, `maxSnapshots`, plus explicit `omitted` counts) rather than dumping the entire catalog.
+- **Dual-graph model & intent-scoped projections (`agents.projection`):** Glovebox separates the **program-owned Catalog/Lineage Asset Graph** (models, tables, columns, DAGs) from the **per-run Intent/Evidence Graph** (`goal → intent → fact → receipt`), linked via asset anchors to maintain an objective coverage ledger (tested vs. uncovered downstream assets). Workers launch with bounded, intent-scoped lineage projections (`lineageDepth`, `maxFacts`, `maxSnapshots`, plus explicit `omitted` counts) rather than dumping the entire catalog.
 - **Two-tier budgets & wrap-up reserve (`agents.budgets`):** Caps both total task spend (`taskMaxTokens`, `taskMaxTurns`) and individual worker intents (`intentMaxTokens`, `intentMaxTurns`), holding a wrap-up reserve (`wrapUpReserveTokens`, `wrapUpReserveTurns`) so the Director cleanly verifies and closes instead of spawning new workers near exhaustion.
-- **Dual-layer topology (`agents`):** Clean Room models an opinionated **Director + Worker** orchestration layer (`topology: dual-layer`):
+- **Dual-layer topology (`agents`):** Glovebox models an opinionated **Director + Worker** orchestration layer (`topology: dual-layer`):
   - **Director:** A high-reasoning frontier model (`plan`, `read`, `review`, `delegate`, with optional `fallbackModels`) that decomposes pipeline tasks, inspects diffs/contracts, manages checkpoints, and dispatches scoped workers—without spending frontier context on bulk retrieval or repetitive edits.
   - **Operation-scoped Workers:** Lighter or specialized models (`retrieve`, `read`, `write`, `verify`, with optional `fallbackModels`) bound to narrow tool allowlists and `writablePaths` (read/retrieve/verify workers default to `writablePaths: []` and cannot invoke mutating tools).
   - **Zero privilege escalation:** Every tool granted to the Director or any Worker MUST be a subset of `toolPolicy.allowedAgentTools`, and neither layer may invoke `harnessOwnedActions`.
-  - **Configurable & overridable system prompts (`prompt`):** Each role ships with a strong built-in Clean Room prompt (`builtin://director`, `builtin://worker-retriever`, `builtin://worker-writer`, `builtin://worker-verifier`, `builtin://worker`) that downstream manifests and overlays can extend (`mode: append`) or fully replace (`mode: replace`) via `path`, `inline`, and `variables`.
+  - **Configurable & overridable system prompts (`prompt`):** Each role ships with a strong built-in Glovebox prompt (`builtin://director`, `builtin://worker-retriever`, `builtin://worker-writer`, `builtin://worker-verifier`, `builtin://worker`) that downstream manifests and overlays can extend (`mode: append`) or fully replace (`mode: replace`) via `path`, `inline`, and `variables`.
 
 ---
 
 ## Snowpark Container Services (SPCS) Compatibility (`profiles.<name>.spcs`)
 
-Clean Room supports zero-egress deployment inside **Snowpark Container Services (SPCS)** via `auth: spcs-oauth` and an optional `spcs` profile block:
+Glovebox supports zero-egress deployment inside **Snowpark Container Services (SPCS)** via `auth: spcs-oauth` and an optional `spcs` profile block:
 - **Authentication & token boundary:** SPCS injects `/snowflake/session/token`, `SNOWFLAKE_HOST`, and `SNOWFLAKE_ACCOUNT` scoped to the service's Snowflake role (never static private keys or passwords). Two topologies are supported:
-  - `two-service` *(recommended default)* — separates a privileged `cleanroom-harness` service (clone/snapshot/teardown/Cortex role) from an unprivileged `cleanroom-sandbox` service whose Snowflake role holds zero direct warehouse grants, routing all agent operations through the governed tool gateway.
+  - `two-service` *(recommended default)* — separates a privileged `glovebox-harness` service (clone/snapshot/teardown/Cortex role) from an unprivileged `glovebox-sandbox` service whose Snowflake role holds zero direct warehouse grants, routing all agent operations through the governed tool gateway.
   - `single-service` — runs under one tightly scoped Snowflake role (`USAGE/SELECT` on `readOnlyNamespaces`, `CREATE DATABASE` / write solely on `targetNamespace`, statement timeout & resource monitor caps).
 - **Stage & ephemeral volume mapping:** `/fixtures` mounts a Snowflake Stage read-only (`fixturesStage`), `/artifacts` persists audit logs, receipts, and spill output to a Snowflake Stage (`artifactsStage`), `/workspace` binds `workspaceStage`, and `/state` uses ephemeral container memory/local storage.
 - **Zero-egress networking:** SPCS denies outbound internet access by default (`externalAccessIntegrations: []`). When `useCortexInference: true`, Director and Worker inference targets Snowflake Cortex inside the account with zero data egress; external model APIs require an explicit allowlisted External Access Integration (`network: allowlist`).
@@ -106,8 +106,15 @@ Downstream projects can compose manifests using `extends`:
 specVersion: v1alpha1
 name: my-pipeline-work
 extends:
-  - ./cleanroom.yaml
-  - ./cleanroom.org-policy.yaml
+  - ./glovebox.yaml
+  - ./glovebox.org-policy.yaml
 ```
 
 Overlay files are deep-merged left-to-right (lists replace by default; nested mappings merge recursively), allowing teams to layer private registry mirrors, corporate PII policies, or credential brokers on top of a shared public definition.
+
+---
+
+## Prior art & inspiration
+
+Glovebox's dual-backend parity and orphan sweeping draw on [Snowflake Labs `data-eng-bench`](https://github.com/Snowflake-Labs/data-eng-bench/); its zero-secret egress isolation, Arrow interchange, connector RBAC, and lifecycle semantics draw on [TextQL Sandcastles](https://www.textql.com/products/sandcastles); and its nonce envelopes, dual-graph coverage, scoped projections, receipts, behavioral breakers, and fail-closed startup self-tests draw on [`BaaRai/ARTEX`](https://github.com/BaaRai/ARTEX). The README's **Prior art & inspiration** section is the human-readable citation index.
+

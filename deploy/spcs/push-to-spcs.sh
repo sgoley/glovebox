@@ -5,13 +5,13 @@ usage() {
   cat <<'USAGE'
 Usage: push-to-spcs.sh --source SOURCE --target TARGET [options]
 
-Mirror a Clean Room OCI image into a Snowflake Image Repository for Snowpark
+Mirror a Glovebox OCI image into a Snowflake Image Repository for Snowpark
 Container Services (SPCS). The image is pulled for linux/amd64 by default,
 retagged, and pushed with docker.
 
 Required:
   --source IMAGE       Source image reference, for example:
-                       ghcr.io/<owner>/clean-room:dbt-snowflake
+                       ghcr.io/<owner>/glovebox:dbt-snowflake
   --target IMAGE       Snowflake Image Repository reference, for example:
                        <org>-<account>.registry.snowflakecomputing.com/<db>/<schema>/<repo>/<image>:<tag>
 
@@ -21,9 +21,9 @@ Options:
   --help               Show this help
 
 Environment variables:
-  CLEANROOM_SPCS_SOURCE    Default for --source
-  CLEANROOM_SPCS_TARGET    Default for --target
-  CLEANROOM_SPCS_PLATFORM  Default for --platform
+  GLOVEBOX_SPCS_SOURCE    Default for --source
+  GLOVEBOX_SPCS_TARGET    Default for --target
+  GLOVEBOX_SPCS_PLATFORM  Default for --platform
 
 Notes:
   - Docker image references must be lowercase.
@@ -33,9 +33,9 @@ Notes:
 USAGE
 }
 
-SOURCE="${CLEANROOM_SPCS_SOURCE:-}"
-TARGET="${CLEANROOM_SPCS_TARGET:-}"
-PLATFORM="${CLEANROOM_SPCS_PLATFORM:-linux/amd64}"
+SOURCE="${GLOVEBOX_SPCS_SOURCE:-}"
+TARGET="${GLOVEBOX_SPCS_TARGET:-}"
+PLATFORM="${GLOVEBOX_SPCS_PLATFORM:-linux/amd64}"
 DRY_RUN=0
 
 require_value() {

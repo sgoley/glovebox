@@ -24,10 +24,10 @@ jobs:
         run: uv sync
 
       - name: Build core image
-        run: docker build -f docker/Dockerfile --target core -t clean-room:core .
+        run: docker build -f docker/Dockerfile --target core -t glovebox:core .
 
       - name: Run host-isolated conformance
         run: uv run python -m conformance.runner --substrate duckdb-local
 
       - name: Run container-boundary conformance
-        run: uv run python -m conformance.runner --substrate duckdb-local --container --image clean-room:core
+        run: uv run python -m conformance.runner --substrate duckdb-local --container --image glovebox:core

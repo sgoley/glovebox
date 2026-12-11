@@ -17,8 +17,8 @@ from typing import Any
 import duckdb
 
 SEED = 20260301
-PII_SALT = "cleanroom-jaffle-conformance-v1"
-CANARY = "CLEANROOM_FORBIDDEN_CANARY_999"
+PII_SALT = "glovebox-jaffle-conformance-v1"
+CANARY = "GLOVEBOX_FORBIDDEN_CANARY_999"
 MODEL_FILES = (
     "01_stg_customers.sql",
     "02_stg_orders.sql",
@@ -346,7 +346,7 @@ def _dbt_manifest() -> dict[str, Any]:
             "resource_type": "model",
             "package_name": "jaffle_conformance",
             "name": name,
-            "database": "cleanroom",
+            "database": "glovebox",
             "schema": "main",
             "compiled_path": f"target/compiled/jaffle_conformance/{name}.sql",
             "depends_on": {
@@ -669,7 +669,7 @@ def build_expected_mutations(dataset_dir: Path) -> dict[str, Any]:
         raise RuntimeError("Expected mutation generation violated a conformance assertion")
 
     expected = {
-        "format": "cleanroom-jaffle-expected-mutations/v1",
+        "format": "glovebox-jaffle-expected-mutations/v1",
         "dataset_seed": SEED,
         "pii_salt": PII_SALT,
         "expected_table_list": expected_tables,

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="Clean Room — isolated data-engineering sandbox" width="100%">
+  <img src="assets/banner.svg" alt="Glovebox — isolated data-engineering sandbox" width="100%">
 </p>
 
 <p align="center">
@@ -17,6 +17,8 @@
 
 Code sandboxes can treat Git as the universe because their state, inputs, and outputs usually live in the repository. Data engineering cannot: correctness depends on mutable warehouse state, logical time, sanitized representative data, blast-radius controls, and upstream operational context that should never become a live credential inside the container.
 
+Glovebox is named for a sealed containment chamber: agents reach into sensitive data ecosystems exclusively through fixed, governed sleeves—never breaking containment or touching raw credentials.
+
 <p align="center">
   <strong>8</strong> abstraction layers ·
   <strong>4</strong> primary database adapters ·
@@ -33,19 +35,19 @@ Code sandboxes can treat Git as the universe because their state, inputs, and ou
 
 ```bash
 uv sync
-uv run cleanroom validate examples/minimal-duckdb/cleanroom.yaml
-uv run cleanroom info examples/hybrid-warehouse/cleanroom.yaml
-uv run cleanroom plan examples/hybrid-warehouse/cleanroom.yaml --profile warehouse-sandbox
+uv run glovebox validate examples/minimal-duckdb/glovebox.yaml
+uv run glovebox info examples/hybrid-warehouse/glovebox.yaml
+uv run glovebox plan examples/hybrid-warehouse/glovebox.yaml --profile warehouse-sandbox
 ```
 
-`validate` checks the manifest against the closed [`v1alpha1` JSON Schema](spec/cleanroom.schema.json). `info` resolves inheritance and prints the effective runtime, clock, snapshots, tool policy, profiles, and verification gates. `plan` is the dry-run lifecycle contract: what the trusted harness owns, what the agent may invoke, and how state is reclaimed.
+`validate` checks the manifest against the closed [`v1alpha1` JSON Schema](spec/glovebox.schema.json). `info` resolves inheritance and prints the effective runtime, clock, snapshots, tool policy, profiles, and verification gates. `plan` is the dry-run lifecycle contract: what the trusted harness owns, what the agent may invoke, and how state is reclaimed.
 
 The executable local lifecycle is intentionally small today:
 
 ```bash
-uv run cleanroom up examples/minimal-duckdb/cleanroom.yaml --profile local
-uv run cleanroom reset examples/minimal-duckdb/cleanroom.yaml --profile local
-uv run cleanroom down examples/minimal-duckdb/cleanroom.yaml --profile local
+uv run glovebox up examples/minimal-duckdb/glovebox.yaml --profile local
+uv run glovebox reset examples/minimal-duckdb/glovebox.yaml --profile local
+uv run glovebox down examples/minimal-duckdb/glovebox.yaml --profile local
 ```
 
 ### Pull and run the OCI layers
@@ -53,49 +55,49 @@ uv run cleanroom down examples/minimal-duckdb/cleanroom.yaml --profile local
 Replace `<owner>` with the GitHub user or organization publishing the images.
 
 ```bash
-docker pull ghcr.io/<owner>/clean-room:core
-docker pull ghcr.io/<owner>/clean-room:dbt
-docker pull ghcr.io/<owner>/clean-room:dbt-bigquery
-docker pull ghcr.io/<owner>/clean-room:dbt-snowflake
-docker pull ghcr.io/<owner>/clean-room:dbt-databricks
+docker pull ghcr.io/<owner>/glovebox:core
+docker pull ghcr.io/<owner>/glovebox:dbt
+docker pull ghcr.io/<owner>/glovebox:dbt-bigquery
+docker pull ghcr.io/<owner>/glovebox:dbt-snowflake
+docker pull ghcr.io/<owner>/glovebox:dbt-databricks
 
-docker run --rm ghcr.io/<owner>/clean-room:dbt-bigquery cleanroom --help
+docker run --rm ghcr.io/<owner>/glovebox:dbt-bigquery glovebox --help
 ```
 
 Build the same targets locally from [`docker/Dockerfile`](docker/Dockerfile):
 
 ```bash
-docker build -f docker/Dockerfile --target core -t clean-room:core .
-docker build -f docker/Dockerfile --target dbt-bigquery -t clean-room:dbt-bigquery .
+docker build -f docker/Dockerfile --target core -t glovebox:core .
+docker build -f docker/Dockerfile --target dbt-bigquery -t glovebox:dbt-bigquery .
 ```
 
 ### Zero-egress deployment inside Snowpark Container Services (SPCS)
 
-Clean Room can run inside Snowflake with no outbound internet path: SPCS supplies per-service OAuth identity at `/snowflake/session/token`, Snowflake stages back `/fixtures`, `/workspace`, and `/artifacts`, and Snowflake Cortex can serve Director/Worker inference in-account. The recommended `two-service` topology keeps privileged clone/teardown work in a harness service while the untrusted sandbox role receives no direct warehouse grants.
+Glovebox can run inside Snowflake with no outbound internet path: SPCS supplies per-service OAuth identity at `/snowflake/session/token`, Snowflake stages back `/fixtures`, `/workspace`, and `/artifacts`, and Snowflake Cortex can serve Director/Worker inference in-account. The recommended `two-service` topology keeps privileged clone/teardown work in a harness service while the untrusted sandbox role receives no direct warehouse grants.
 
 ```bash
 ./deploy/spcs/push-to-spcs.sh \
-  --source ghcr.io/<owner>/clean-room:dbt-snowflake \
-  --target <org>-<account>.registry.snowflakecomputing.com/cleanroom_db/cleanroom_schema/cleanroom_images/clean-room:dbt-snowflake
+  --source ghcr.io/<owner>/glovebox:dbt-snowflake \
+  --target <org>-<account>.registry.snowflakecomputing.com/glovebox_db/glovebox_schema/glovebox_images/glovebox:dbt-snowflake
 
-uv run cleanroom spcs render examples/snowflake-spcs/cleanroom.yaml \
+uv run glovebox spcs render examples/snowflake-spcs/glovebox.yaml \
   --profile snowflake-spcs \
   --out-dir ./spcs-out
 ```
 
-See the [SPCS operator guide](deploy/spcs/README.md) for image mirroring, rendered service specs, least-privilege roles, job-service execution, and hourly orphan sweeps. The abstract zero-egress manifest is [`examples/snowflake-spcs/cleanroom.yaml`](examples/snowflake-spcs/cleanroom.yaml).
+See the [SPCS operator guide](deploy/spcs/README.md) for image mirroring, rendered service specs, least-privilege roles, job-service execution, and hourly orphan sweeps. The abstract zero-egress manifest is [`examples/snowflake-spcs/glovebox.yaml`](examples/snowflake-spcs/glovebox.yaml).
 
 ### Instantiate it downstream — no fork required
 
 Compose manifest overlays with `extends` in the downstream repository:
 
 ```yaml
-# cleanroom.yaml
+# glovebox.yaml
 specVersion: v1alpha1
 name: orders-pipeline
 extends:
-  - ./cleanroom.core.yaml
-  - ./cleanroom.policy.yaml
+  - ./glovebox.core.yaml
+  - ./glovebox.policy.yaml
 
 defaultProfile: local
 profiles:
@@ -109,11 +111,11 @@ profiles:
 Layer project dependencies onto the closest published image:
 
 ```dockerfile
-FROM ghcr.io/<owner>/clean-room:dbt-bigquery
+FROM ghcr.io/<owner>/glovebox:dbt-bigquery
 
 USER root
 RUN uv pip install --system --no-cache <additional-package>
-USER cleanroom
+USER glovebox
 
 COPY dbt /workspace/dbt
 COPY fixtures /fixtures
@@ -214,7 +216,7 @@ Cloud carve-outs carry an explicit `targetNamespace`, `ttlMinutes`, and `orphanS
 
 Agents receive only the explicit `allowedAgentTools` registry: typed operations such as `run_transform`, `run_tests`, `diff_schema`, `diff_data`, `preview_sample`, `checkpoint_save`, and `checkpoint_restore`. Invocations are policy-checked before dispatch and appended to `/artifacts/tool-audit.jsonl`. Free-form query freedom is a deliberate opt-in mode, never the default.
 
-Code frames untrusted tool results, snapshots, and worker handbacks in per-message nonce envelopes (`[[CLEANROOM_DATA nonce=...]] ... [[END_CLEANROOM_DATA nonce=...]]`); prompts cannot mint trusted envelopes. Oversized output spills to `/artifacts/spill/`, with a compact digest kept inline.
+Code frames untrusted tool results, snapshots, and worker handbacks in per-message nonce envelopes (`[[GLOVEBOX_DATA nonce=...]] ... [[END_GLOVEBOX_DATA nonce=...]]`); prompts cannot mint trusted envelopes. Oversized output spills to `/artifacts/spill/`, with a compact digest kept inline.
 
 ### 03 · Pre-launch read-only upstream snapshots
 
@@ -224,13 +226,13 @@ The agent can answer “what failed upstream?” through `inspect_upstream_snaps
 
 ### 04 · Deterministic logical time & multi-tick replay
 
-Pipelines are functions of state **and time**. Clean Room makes the clock explicit through `asOf`, a locked `timezone`, and ordered `ticks` that pair logical timestamps with incremental fixture drops. The runtime exposes the same clock through `CLEANROOM_AS_OF` and `CLEANROOM_TIMEZONE` so SQL macros, orchestrator shims, and test harnesses do not silently read wall-clock time.
+Pipelines are functions of state **and time**. Glovebox makes the clock explicit through `asOf`, a locked `timezone`, and ordered `ticks` that pair logical timestamps with incremental fixture drops. The runtime exposes the same clock through `GLOVEBOX_AS_OF` and `GLOVEBOX_TIMEZONE` so SQL macros, orchestrator shims, and test harnesses do not silently read wall-clock time.
 
 Replay `T0 → T1 → T2` to exercise incremental models, SCD Type 2 snapshots, late-arriving facts, correction backfills, watermark logic, and idempotent reruns. If time is implicit, the test is not deterministic.
 
 ### 05 · Representative, sanitized data & Arrow/Parquet interchange
 
-Small data is not automatically representative data. Clean Room supports four seeding strategies with distinct tradeoffs:
+Small data is not automatically representative data. Glovebox supports four seeding strategies with distinct tradeoffs:
 
 - `golden-slices` — deterministic checked-in edge cases.
 - `referential-sample` — anchor-entity and time-window sampling cascaded along foreign keys.
@@ -245,7 +247,7 @@ The safest credential is the one the container never sees. Warehouse authenticat
 
 Local execution is hardened before user or agent SQL runs. The DuckDB baseline applies four lockdown flags — `enable_external_access=false`, `autoload_known_extensions=false`, `autoinstall_known_extensions=false`, and `lock_configuration=true` — alongside memory, thread, timeout, bytes-billed, total-bytes-billed, and query-count caps. See [`docker/duckdb_init.sql`](docker/duckdb_init.sql).
 
-The container entrypoint runs `cleanroom selftest` before workloads and fails closed if isolation checks fail. Startup requires non-root execution and checks DuckDB lockdown and credential leakage; read-only fixture enforcement can also be required.
+The container entrypoint runs `glovebox selftest` before workloads and fails closed if isolation checks fail. Startup requires non-root execution and checks DuckDB lockdown and credential leakage; read-only fixture enforcement can also be required.
 
 ### 07 · Data-aware, tamper-proof verification
 
@@ -266,7 +268,7 @@ Executions emit machine-generated receipts in `/artifacts/receipts/`. With `requ
 
 ### 08 · Composable OCI layers & thin orchestrator shims
 
-The image graph is deliberately boring: `core → dbt → adapter`. `core` carries the non-root runtime, `uv`, the `cleanroom` CLI, hardened DuckDB support, and SQL parsing. `dbt` adds transformation tooling. Warehouse adapter images add exactly one dependency family each. Pick the smallest layer that can run the work.
+The image graph is deliberately boring: `core → dbt → adapter`. `core` carries the non-root runtime, `uv`, the `glovebox` CLI, hardened DuckDB support, and SQL parsing. `dbt` adds transformation tooling. Warehouse adapter images add exactly one dependency family each. Pick the smallest layer that can run the work.
 
 Airflow, Dagster, and Prefect shims are intentionally thin. They provide metadata-store environment shape, connections/variables, IO-manager seams, and deterministic task invocation points without pretending a distributed production cluster exists inside the container. Private behavior enters through manifest overlays, not by forking the core.
 
@@ -278,9 +280,9 @@ The privilege model is deliberately asymmetric. Retrieval and verification worke
 
 The catalog/lineage graph stays distinct from the per-run intent/evidence graph. Workers receive bounded projections for target assets and relevant lineage, with omitted facts and snapshots made explicit. Two-tier task and worker budgets preserve a wrap-up reserve; fail-loop and anti-poll breakers stop unproductive retries, and the Director pivots or escalates when a worker trips a breaker.
 
-Model binding stays logical and host-resolved rather than vendor-specific: a manifest can pair a `frontier-director` tier with `fast-worker` retrieval/verification and `code-worker` implementation tiers. The comprehensive example in [`examples/hybrid-warehouse/cleanroom.yaml`](examples/hybrid-warehouse/cleanroom.yaml) demonstrates the pattern.
+Model binding stays logical and host-resolved rather than vendor-specific: a manifest can pair a `frontier-director` tier with `fast-worker` retrieval/verification and `code-worker` implementation tiers. The comprehensive example in [`examples/hybrid-warehouse/glovebox.yaml`](examples/hybrid-warehouse/glovebox.yaml) demonstrates the pattern.
 
-Strong built-in system prompts live under [`prompts/`](prompts/director.md): [`builtin://director`](prompts/director.md), [`builtin://worker`](prompts/worker.md), [`builtin://worker-retriever`](prompts/worker_retriever.md), [`builtin://worker-writer`](prompts/worker_writer.md), and [`builtin://worker-verifier`](prompts/worker_verifier.md). They use `{{variable}}` placeholders for runtime context such as sandbox, profile, logical clock, allowed tools, writable paths, and worker roster. Manifests keep the defaults and append project policy with `prompt.mode: append`, or replace a role prompt entirely with `mode: replace`; `inline`, `path`, and `variables` compose the override. The `cleanroom prompt` rendering surface is the contract for inspecting the effective role prompt after inheritance and variable interpolation; in the current scaffold the templates, schema, and example manifest are present while agent-runtime integration remains roadmap work.
+Strong built-in system prompts live under [`prompts/`](prompts/director.md): [`builtin://director`](prompts/director.md), [`builtin://worker`](prompts/worker.md), [`builtin://worker-retriever`](prompts/worker_retriever.md), [`builtin://worker-writer`](prompts/worker_writer.md), and [`builtin://worker-verifier`](prompts/worker_verifier.md). They use `{{variable}}` placeholders for runtime context such as sandbox, profile, logical clock, allowed tools, writable paths, and worker roster. Manifests keep the defaults and append project policy with `prompt.mode: append`, or replace a role prompt entirely with `mode: replace`; `inline`, `path`, and `variables` compose the override. The `glovebox prompt` rendering surface is the contract for inspecting the effective role prompt after inheritance and variable interpolation; in the current scaffold the templates, schema, and example manifest are present while agent-runtime integration remains roadmap work.
 
 ---
 
@@ -301,7 +303,7 @@ The specification defines four primary adapter contracts. The hardened local Duc
 
 | Image target | Contents | Use it for |
 | --- | --- | --- |
-| `core` | Python 3.12 slim, `uv`, non-root `cleanroom` user, `cleanroom` CLI, hardened DuckDB support, `sqlglot` | Manifest validation, lifecycle planning, hermetic local state |
+| `core` | Python 3.12 slim, `uv`, non-root `glovebox` user, `glovebox` CLI, hardened DuckDB support, `sqlglot` | Manifest validation, lifecycle planning, hermetic local state |
 | `dbt` | `core` plus `dbt-core`, `dbt-duckdb`, and `sqlfluff` | Local dbt execution and SQL linting |
 | `dbt-bigquery` | `dbt` plus `dbt-bigquery` | BigQuery dialect work and downstream BigQuery overlays |
 | `dbt-snowflake` | `dbt` plus `dbt-snowflake` | Snowflake dialect work and downstream Snowflake overlays |
@@ -317,13 +319,13 @@ All variants are multi-architecture (`linux/amd64`, `linux/arm64`), run as a non
 | `/state` | read-write, ephemeral | Engine state, checkpoints, shim state |
 | `/artifacts` | append/write | Audit logs, query plans, data diffs, verification output |
 
-Standard environment variables include `CLEANROOM_WORKSPACE`, `CLEANROOM_FIXTURES`, `CLEANROOM_STATE`, `CLEANROOM_ARTIFACTS`, `CLEANROOM_TIMEZONE`, and optionally `CLEANROOM_AS_OF`.
+Standard environment variables include `GLOVEBOX_WORKSPACE`, `GLOVEBOX_FIXTURES`, `GLOVEBOX_STATE`, `GLOVEBOX_ARTIFACTS`, `GLOVEBOX_TIMEZONE`, and optionally `GLOVEBOX_AS_OF`.
 
 ---
 
 ## The full project arc
 
-**Reality check:** Clean Room is currently a `v1alpha1` abstract scaffold, not a finished cloud control plane. The executable surface today includes schema validation, manifest inheritance, `validate` / `info` / `plan`, a hardened local DuckDB adapter with provision/reset/teardown and checkpoint primitives, a policy-enforcing governed-tool registry, orchestrator shim skeletons, and multi-architecture OCI build workflows. `seed` and `verify` are explicit extension points in the CLI; cloud executors, snapshot collectors, Arrow extraction, multi-tick execution, and the MCP surface are roadmap work.
+**Reality check:** Glovebox is currently a `v1alpha1` abstract scaffold, not a finished cloud control plane. The executable surface today includes schema validation, manifest inheritance, `validate` / `info` / `plan`, a hardened local DuckDB adapter with provision/reset/teardown and checkpoint primitives, a policy-enforcing governed-tool registry, orchestrator shim skeletons, and multi-architecture OCI build workflows. `seed` and `verify` are explicit extension points in the CLI; cloud executors, snapshot collectors, Arrow extraction, multi-tick execution, and the MCP surface are roadmap work.
 
 ### Phase 1 — `v1alpha1` Abstract Spec & Core Scaffold — **current**
 
@@ -332,7 +334,7 @@ Standard environment variables include `CLEANROOM_WORKSPACE`, `CLEANROOM_FIXTURE
 - Abstract protocols for all 8 layers: runtime, state virtualization, seeding, logical time, shims, security/tooling, verification, and checkpointing.
 - Four primary database adapter contracts (`duckdb`, `bigquery`, `snowflake`, `databricks`) with a dry-run lifecycle planner; DuckDB is executable locally while cloud executors remain Phase 2 work.
 - Dual-layer Director + Worker orchestration schema and built-in role prompt templates under `prompts/`.
-- Runtime defense contracts for code-owned nonce envelopes, spill bounds, dual-graph intent projections, two-tier budgets, fail-loop and anti-poll breakers, receipt-backed completion, and fail-closed `cleanroom selftest` startup.
+- Runtime defense contracts for code-owned nonce envelopes, spill bounds, dual-graph intent projections, two-tier budgets, fail-loop and anti-poll breakers, receipt-backed completion, and fail-closed `glovebox selftest` startup.
 - Governed-tool registry with policy enforcement and append-only audit records.
 - Airflow, Dagster, and Prefect shim skeletons.
 - Slim multi-architecture OCI image targets and GHCR publishing workflows.
@@ -355,10 +357,20 @@ Standard environment variables include `CLEANROOM_WORKSPACE`, `CLEANROOM_FIXTURE
 
 ### Phase 4 — Governed MCP / Control-Plane Surface — `v1.0`
 
-- Standardized MCP server exposing Clean Room's typed tools to any coding agent or evaluation harness, including Harbor.
+- Standardized MCP server exposing Glovebox's typed tools to any coding agent or evaluation harness, including Harbor.
 - Optional local REST lifecycle API for harnesses that cannot host MCP directly.
 - Typed implementations of `run_transform`, `run_tests`, `diff_schema`, `diff_data`, `inspect_upstream_snapshot`, `checkpoint_save`, and `checkpoint_restore`.
 - Signed verification evidence and portable run bundles under `/artifacts`.
+
+---
+
+## Prior art & inspiration
+
+Glovebox consciously adapts several architectural ideas demonstrated by these projects:
+
+- **[Snowflake Labs `data-eng-bench`](https://github.com/Snowflake-Labs/data-eng-bench/)** — dual-backend parity (hermetic local DuckDB + ephemeral Snowflake `clone_*` carve-outs), scheduled age-based orphan clone sweeping, and tamper-proof harness-owned verification outside the agent-writable workspace.
+- **[TextQL Sandcastles](https://www.textql.com/products/sandcastles)** — zero-secret egress-proxy credential isolation, Apache Arrow as the columnar interchange layer, per-connector RBAC boundaries, and clean sandbox resource lifecycle semantics.
+- **[`BaaRai/ARTEX`](https://github.com/BaaRai/ARTEX)** — code-owned per-message random-nonce untrusted data envelopes with stem neutralization, program-owned Asset Graph vs. per-run Intent Graph + anchor-driven coverage ledgers, intent-scoped worker projections, machine-bound execution receipts, behavioral circuit breakers (fail-loop, two-tier budgets with wrap-up reserve, anti-poll, output spilling), and fail-closed container startup isolation self-tests.
 
 ---
 
@@ -381,12 +393,12 @@ prompts/                      Built-in Director and Worker system prompt templat
 docker/                       Multi-stage OCI image, entrypoint, DuckDB hardening
 deploy/spcs/                  Snowpark Container Services operator guide and image mirroring
 examples/                     Abstract example manifests
-src/cleanroom/                Python implementation, protocols, adapters, shims, CLI
+src/glovebox/                Python implementation, protocols, adapters, shims, CLI
 tests/                        Schema, manifest, CLI, adapter, and tooling tests
 .github/workflows/            CI and multi-architecture image publishing
 ```
 
-Start with [`spec/SPEC.md`](spec/SPEC.md), then read [`examples/minimal-duckdb/cleanroom.yaml`](examples/minimal-duckdb/cleanroom.yaml) and [`examples/hybrid-warehouse/cleanroom.yaml`](examples/hybrid-warehouse/cleanroom.yaml) to see the contract at small and comprehensive scale.
+Start with [`spec/SPEC.md`](spec/SPEC.md), then read [`examples/minimal-duckdb/glovebox.yaml`](examples/minimal-duckdb/glovebox.yaml) and [`examples/hybrid-warehouse/glovebox.yaml`](examples/hybrid-warehouse/glovebox.yaml) to see the contract at small and comprehensive scale.
 
 ---
 
@@ -401,10 +413,10 @@ uv run pytest -v
 Useful validation loop:
 
 ```bash
-uv run cleanroom validate examples/minimal-duckdb/cleanroom.yaml
-uv run cleanroom validate examples/hybrid-warehouse/cleanroom.yaml
-uv run cleanroom info examples/hybrid-warehouse/cleanroom.yaml
-uv run cleanroom plan examples/hybrid-warehouse/cleanroom.yaml --profile warehouse-sandbox
+uv run glovebox validate examples/minimal-duckdb/glovebox.yaml
+uv run glovebox validate examples/hybrid-warehouse/glovebox.yaml
+uv run glovebox info examples/hybrid-warehouse/glovebox.yaml
+uv run glovebox plan examples/hybrid-warehouse/glovebox.yaml --profile warehouse-sandbox
 ```
 
 Contributions should preserve the core invariant: no private namespaces, credentials, orchestrator endpoints, organization policy, or production data in the public abstract core.
@@ -413,4 +425,4 @@ Contributions should preserve the core invariant: no private namespaces, credent
 
 ## License
 
-Clean Room is licensed under the [Apache License 2.0](LICENSE).
+Glovebox is licensed under the [Apache License 2.0](LICENSE).

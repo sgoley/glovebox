@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 import yaml
 
-from cleanroom.adapters import (
+from glovebox.adapters import (
     PRIMARY_ENGINE_ADAPTERS,
     AdapterNotBoundError,
     BigQueryEngineAdapter,
@@ -14,8 +14,8 @@ from cleanroom.adapters import (
     SnowflakeEngineAdapter,
     get_engine_adapter,
 )
-from cleanroom.cli import main
-from cleanroom.manifest import Profile
+from glovebox.cli import main
+from glovebox.manifest import Profile
 
 
 def cloud_profile(engine: str, **overrides: Any) -> Profile:
@@ -129,7 +129,7 @@ def test_databricks_plans_schema_shallow_clone_teardown_and_sweep() -> None:
     provision = adapter.plan_provision()
     assert any("CREATE SCHEMA IF NOT EXISTS unity._sandbox_run-7" in step for step in provision)
     assert any("SHALLOW CLONE" in step and "prod.analytics" in step for step in provision)
-    assert any("cleanroom_ttl_minutes=120" in step for step in provision)
+    assert any("glovebox_ttl_minutes=120" in step for step in provision)
 
     assert adapter.plan_teardown() == ["DROP SCHEMA IF EXISTS unity._sandbox_run-7 CASCADE"]
 
@@ -246,7 +246,7 @@ def manifest_with_cloud_profile(engine: str) -> dict[str, Any]:
 
 
 def write_cli_manifest(tmp_path: Path, data: dict[str, Any]) -> Path:
-    path = tmp_path / "cleanroom.yaml"
+    path = tmp_path / "glovebox.yaml"
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return path
 

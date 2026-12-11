@@ -15,9 +15,9 @@ from typing import Any
 
 import duckdb
 
-from cleanroom.adapters.duckdb import DuckDBEngineAdapter
 from conformance.models import StateFingerprint, TableSnapshot
 from conformance.substrates.base import ConformanceSubstrate
+from glovebox.adapters.duckdb import DuckDBEngineAdapter
 
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$")
@@ -25,7 +25,7 @@ _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$")
 
 def load_jaffle_generate() -> Any:
     path = Path(__file__).resolve().parents[1] / "jaffle-stack" / "generate.py"
-    spec = importlib.util.spec_from_file_location("cleanroom_jaffle_generate", path)
+    spec = importlib.util.spec_from_file_location("glovebox_jaffle_generate", path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Unable to load Jaffle generator: {path}")
     module = importlib.util.module_from_spec(spec)
@@ -131,7 +131,7 @@ class DuckDBLocalSubstrate(ConformanceSubstrate):
         memory_mb: int = 2048,
         threads: int = 4,
     ):
-        self.root_dir = Path(root_dir or ".cleanroom/conformance").resolve()
+        self.root_dir = Path(root_dir or ".glovebox/conformance").resolve()
         self.reference_dir = self.root_dir / "reference"
         self.runs_dir = self.root_dir / "runs"
         self.memory_mb = memory_mb

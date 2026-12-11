@@ -1,7 +1,7 @@
--- Clean Room hardened DuckDB session defaults.
+-- Glovebox hardened DuckDB session defaults.
 --
 -- The runtime applies this script before user, pipeline, or agent SQL executes.
--- Resource limits are conservative defaults for a portable sandbox. Clean Room
+-- Resource limits are conservative defaults for a portable sandbox. Glovebox
 -- profile adapters may issue their own memory_limit, threads, or timeout
 -- settings immediately after opening the session and before locking the
 -- configuration. Once lock_configuration is enabled, those settings cannot be
@@ -20,6 +20,6 @@ SET enable_external_access = false;
 SET autoload_known_extensions = false;
 SET autoinstall_known_extensions = false;
 
--- Lock after every mutable default above is in place. Clean Room overrides
+-- Lock after every mutable default above is in place. Glovebox overrides
 -- happen before this statement; downstream SQL cannot unlock or relax them.
 SET lock_configuration = true;

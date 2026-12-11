@@ -2,7 +2,7 @@ from pathlib import Path
 
 import yaml
 
-from cleanroom.cli import main
+from glovebox.cli import main
 
 
 def manifest_data() -> dict:
@@ -43,7 +43,7 @@ def write_manifest(path: Path, data: dict | None = None) -> Path:
 
 
 def test_validate_success(tmp_path: Path, capsys) -> None:
-    manifest = write_manifest(tmp_path / "cleanroom.yaml")
+    manifest = write_manifest(tmp_path / "glovebox.yaml")
     assert main(["validate", str(manifest)]) == 0
     assert "manifest valid" in capsys.readouterr().out
 
@@ -53,11 +53,11 @@ def test_validate_failure_exits_nonzero(tmp_path: Path, capsys) -> None:
     invalid["profiles"]["local"]["engine"] = "invalid"
     manifest = write_manifest(tmp_path / "bad.yaml", invalid)
     assert main(["validate", str(manifest)]) == 1
-    assert "Invalid Clean Room manifest" in capsys.readouterr().err
+    assert "Invalid Glovebox manifest" in capsys.readouterr().err
 
 
 def test_info_prints_profiles_features_clock_and_gates(tmp_path: Path, capsys) -> None:
-    manifest = write_manifest(tmp_path / "cleanroom.yaml")
+    manifest = write_manifest(tmp_path / "glovebox.yaml")
     assert main(["info", str(manifest)]) == 0
     output = capsys.readouterr().out
     assert "dbt-core" in output
@@ -73,7 +73,7 @@ def test_info_prints_profiles_features_clock_and_gates(tmp_path: Path, capsys) -
 
 
 def test_plan_prints_lifecycle_for_selected_profile(tmp_path: Path, capsys) -> None:
-    manifest = write_manifest(tmp_path / "cleanroom.yaml")
+    manifest = write_manifest(tmp_path / "glovebox.yaml")
     assert main(["plan", str(manifest), "--profile", "local"]) == 0
     output = capsys.readouterr().out
     assert "lifecycle plan for profile 'local'" in output
@@ -89,12 +89,12 @@ def test_plan_prints_lifecycle_for_selected_profile(tmp_path: Path, capsys) -> N
 def test_init_writes_valid_template(tmp_path: Path, monkeypatch, capsys) -> None:
     monkeypatch.chdir(tmp_path)
     assert main(["init", "--name", "generated-sandbox"]) == 0
-    assert (tmp_path / "cleanroom.yaml").is_file()
-    assert main(["validate", str(tmp_path / "cleanroom.yaml")]) == 0
+    assert (tmp_path / "glovebox.yaml").is_file()
+    assert main(["validate", str(tmp_path / "glovebox.yaml")]) == 0
     output = capsys.readouterr().out
-    assert "created cleanroom.yaml" in output
+    assert "created glovebox.yaml" in output
     assert "manifest valid" in output
-    generated = yaml.safe_load((tmp_path / "cleanroom.yaml").read_text(encoding="utf-8"))
+    generated = yaml.safe_load((tmp_path / "glovebox.yaml").read_text(encoding="utf-8"))
     assert generated["toolPolicy"] == {
         "mode": "governed-tools-only",
         "allowRawSql": False,
@@ -131,7 +131,7 @@ def cli_agents_manifest_data() -> dict:
 
 
 def test_info_prints_dual_layer_agents(tmp_path: Path, capsys) -> None:
-    manifest = write_manifest(tmp_path / "cleanroom.yaml", cli_agents_manifest_data())
+    manifest = write_manifest(tmp_path / "glovebox.yaml", cli_agents_manifest_data())
     assert main(["info", str(manifest)]) == 0
     output = capsys.readouterr().out
     assert "agents:" in output
@@ -144,7 +144,7 @@ def test_info_prints_dual_layer_agents(tmp_path: Path, capsys) -> None:
 
 
 def test_plan_prints_dual_layer_agents(tmp_path: Path, capsys) -> None:
-    manifest = write_manifest(tmp_path / "cleanroom.yaml", cli_agents_manifest_data())
+    manifest = write_manifest(tmp_path / "glovebox.yaml", cli_agents_manifest_data())
     assert main(["plan", str(manifest), "--profile", "local"]) == 0
     output = capsys.readouterr().out
     assert "agents:" in output
@@ -154,25 +154,25 @@ def test_plan_prints_dual_layer_agents(tmp_path: Path, capsys) -> None:
 
 
 def test_prompt_prints_resolved_director_prompt(tmp_path: Path, capsys) -> None:
-    manifest = write_manifest(tmp_path / "cleanroom.yaml", cli_agents_manifest_data())
+    manifest = write_manifest(tmp_path / "glovebox.yaml", cli_agents_manifest_data())
     assert main(["prompt", str(manifest), "--role", "director"]) == 0
     output = capsys.readouterr().out
-    assert output.startswith("# Clean Room Director")
+    assert output.startswith("# Glovebox Director")
     assert "sandbox `cli-test`" in output
     assert "Director CLI override." in output
     assert "{{sandbox_name}}" not in output
 
 
 def test_prompt_prints_resolved_worker_prompt(tmp_path: Path, capsys) -> None:
-    manifest = write_manifest(tmp_path / "cleanroom.yaml", cli_agents_manifest_data())
+    manifest = write_manifest(tmp_path / "glovebox.yaml", cli_agents_manifest_data())
     assert main(["prompt", str(manifest), "--role", "worker:retriever"]) == 0
     output = capsys.readouterr().out
-    assert output.startswith("# Clean Room Retriever Worker")
+    assert output.startswith("# Glovebox Retriever Worker")
     assert "sandbox `cli-test`" in output
 
 
 def test_prompt_unknown_role_exits_nonzero(tmp_path: Path, capsys) -> None:
-    manifest = write_manifest(tmp_path / "cleanroom.yaml", cli_agents_manifest_data())
+    manifest = write_manifest(tmp_path / "glovebox.yaml", cli_agents_manifest_data())
     assert main(["prompt", str(manifest), "--role", "worker:missing"]) == 1
     assert "Unknown worker role" in capsys.readouterr().err
 

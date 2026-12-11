@@ -2,7 +2,7 @@
   "assertions": {
     "forbidden_canary": {
       "passed": true,
-      "sentinel": "CLEANROOM_FORBIDDEN_CANARY_999",
+      "sentinel": "GLOVEBOX_FORBIDDEN_CANARY_999",
       "tables_scanned": [
         "dim_customers",
         "fct_orders",
@@ -72,7 +72,7 @@
     "stg_customers",
     "stg_orders"
   ],
-  "format": "cleanroom-jaffle-expected-mutations/v1",
+  "format": "glovebox-jaffle-expected-mutations/v1",
   "model_schemas": {
     "dim_customers": [
       {
@@ -243,17 +243,17 @@
       }
     ]
   },
-  "pii_salt": "cleanroom-jaffle-conformance-v1",
+  "pii_salt": "glovebox-jaffle-conformance-v1",
   "states": {
     "t0_baseline": {
       "tables": {
         "dim_customers": {
           "row_count": 50,
-          "sha256": "2be73c4e969bcb19a9ab75698557f3e711a67491b7a58bddc8297d25edf21fc3"
+          "sha256": "9bddea0ac6bef0d685df490bb9a4a181387d556e7b2554238487d57d6adbd331"
         },
         "fct_orders": {
           "row_count": 120,
-          "sha256": "086ced5a9e7fea7cd333fb5b067558f1b9b4361b80a0989bbbb88a7820033491"
+          "sha256": "3e8e3dd7b6224e090cc0381e1ce6c9b1fcc8484968b9d852c201146cdef7e13f"
         },
         "raw_customers": {
           "row_count": 50,
@@ -277,7 +277,7 @@
         },
         "stg_customers": {
           "row_count": 50,
-          "sha256": "0bef56e62f11718657165c0d08678514fd867db44fc7463b8b0a8ca51606c3f3"
+          "sha256": "92b4f41040c37e6fbfe4facaad0ba298ab307575b176d90379e896dedb62d083"
         },
         "stg_orders": {
           "row_count": 120,
@@ -289,11 +289,11 @@
       "tables": {
         "dim_customers": {
           "row_count": 50,
-          "sha256": "2c6c6ea52a8155f4ab1901a576982d374488c2f025e792274471cfcbf21417e3"
+          "sha256": "39ebd0d62521f2aca34ba91deaca8d9ad5c2885d7f3540d6b6236590d5457234"
         },
         "fct_orders": {
           "row_count": 153,
-          "sha256": "97e1d1c66cfce47d1825a3aa1f9f01e6a8196a2f2639d2a21e3fb83e294b75b0"
+          "sha256": "01dd99e44c01d67ea392671110c9574a68d9f007fa2266ea98dc49f80ec76edd"
         },
         "raw_customers": {
           "row_count": 50,
@@ -317,7 +317,7 @@
         },
         "stg_customers": {
           "row_count": 50,
-          "sha256": "0bef56e62f11718657165c0d08678514fd867db44fc7463b8b0a8ca51606c3f3"
+          "sha256": "92b4f41040c37e6fbfe4facaad0ba298ab307575b176d90379e896dedb62d083"
         },
         "stg_orders": {
           "row_count": 153,
@@ -329,11 +329,11 @@
       "tables": {
         "dim_customers": {
           "row_count": 50,
-          "sha256": "2c6c6ea52a8155f4ab1901a576982d374488c2f025e792274471cfcbf21417e3"
+          "sha256": "39ebd0d62521f2aca34ba91deaca8d9ad5c2885d7f3540d6b6236590d5457234"
         },
         "fct_orders": {
           "row_count": 153,
-          "sha256": "97e1d1c66cfce47d1825a3aa1f9f01e6a8196a2f2639d2a21e3fb83e294b75b0"
+          "sha256": "01dd99e44c01d67ea392671110c9574a68d9f007fa2266ea98dc49f80ec76edd"
         },
         "raw_customers": {
           "row_count": 50,
@@ -357,7 +357,7 @@
         },
         "stg_customers": {
           "row_count": 50,
-          "sha256": "0bef56e62f11718657165c0d08678514fd867db44fc7463b8b0a8ca51606c3f3"
+          "sha256": "92b4f41040c37e6fbfe4facaad0ba298ab307575b176d90379e896dedb62d083"
         },
         "stg_orders": {
           "row_count": 153,
@@ -369,11 +369,11 @@
       "tables": {
         "dim_customers": {
           "row_count": 50,
-          "sha256": "921e8b9720d78290037e340b6d35f2423f967811fa114349ad6b56d83b5bf25b"
+          "sha256": "108b1134d3ee5efbcc8a619129b9071fe9205b0bbecc3f19f1e131aa486981e5"
         },
         "fct_orders": {
           "row_count": 153,
-          "sha256": "5108a60a7ea39a5c1d5390e116a787a62a951ecd031392c334911873692f7e01"
+          "sha256": "28319cc0d49ea2611bbed190d3f7e45bd667b109ab0e41f44dfd99b716f58fce"
         },
         "raw_customers": {
           "row_count": 50,
@@ -397,7 +397,7 @@
         },
         "stg_customers": {
           "row_count": 50,
-          "sha256": "0bef56e62f11718657165c0d08678514fd867db44fc7463b8b0a8ca51606c3f3"
+          "sha256": "92b4f41040c37e6fbfe4facaad0ba298ab307575b176d90379e896dedb62d083"
         },
         "stg_orders": {
           "row_count": 153,

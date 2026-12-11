@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from cleanroom.manifest import CleanRoomManifest
-from cleanroom.prompts import BUILTIN_PROMPTS, resolve_role_prompt
+from glovebox.manifest import GloveboxManifest
+from glovebox.prompts import BUILTIN_PROMPTS, resolve_role_prompt
 
 
 def manifest_data() -> dict:
@@ -48,8 +48,8 @@ def manifest_data() -> dict:
     }
 
 
-def manifest() -> CleanRoomManifest:
-    return CleanRoomManifest.model_validate(manifest_data())
+def manifest() -> GloveboxManifest:
+    return GloveboxManifest.model_validate(manifest_data())
 
 
 def test_builtin_prompt_uris_are_mapped() -> None:
@@ -64,7 +64,7 @@ def test_builtin_prompt_uris_are_mapped() -> None:
 
 def test_director_builtin_prompt_interpolates_runtime_context() -> None:
     prompt = resolve_role_prompt(manifest(), "director", profile_name="local")
-    assert prompt.startswith("# Clean Room Director")
+    assert prompt.startswith("# Glovebox Director")
     assert "sandbox `prompt-test`" in prompt
     assert "profile `local`" in prompt
     assert "retriever: retrieve/read" in prompt
@@ -75,9 +75,9 @@ def test_director_builtin_prompt_interpolates_runtime_context() -> None:
 @pytest.mark.parametrize(
     ("role", "heading"),
     [
-        ("worker:retriever", "# Clean Room Retriever Worker"),
-        ("worker:writer", "# Clean Room Writer Worker"),
-        ("worker:verifier", "# Clean Room Verifier Worker"),
+        ("worker:retriever", "# Glovebox Retriever Worker"),
+        ("worker:writer", "# Glovebox Writer Worker"),
+        ("worker:verifier", "# Glovebox Verifier Worker"),
     ],
 )
 def test_worker_builtin_prompts_resolve(role: str, heading: str) -> None:
@@ -93,8 +93,8 @@ def test_append_mode_combines_base_path_and_inline(tmp_path: Path) -> None:
     prompt_config = data["agents"]["director"]["prompt"]
     prompt_config["path"] = str(override)
     prompt_config["inline"] = "Inline instructions."
-    resolved = resolve_role_prompt(CleanRoomManifest.model_validate(data), "director")
-    assert "# Clean Room Director" in resolved
+    resolved = resolve_role_prompt(GloveboxManifest.model_validate(data), "director")
+    assert "# Glovebox Director" in resolved
     assert "\n\nPath instructions.\n\nInline instructions." in resolved
 
 
@@ -104,7 +104,7 @@ def test_append_mode_resolves_relative_path_from_manifest_dir(tmp_path: Path) ->
     data = manifest_data()
     data["agents"]["director"]["prompt"]["path"] = "extra.md"
     resolved = resolve_role_prompt(
-        CleanRoomManifest.model_validate(data), "director", manifest_dir=tmp_path
+        GloveboxManifest.model_validate(data), "director", manifest_dir=tmp_path
     )
     assert "Relative path instructions." in resolved
 
@@ -119,16 +119,16 @@ def test_replace_mode_uses_path_and_inline_without_base(tmp_path: Path) -> None:
         "path": str(override),
         "inline": "Replacement inline.",
     }
-    resolved = resolve_role_prompt(CleanRoomManifest.model_validate(data), "director")
+    resolved = resolve_role_prompt(GloveboxManifest.model_validate(data), "director")
     assert resolved == "Replacement path.\n\nReplacement inline."
-    assert "# Clean Room Director" not in resolved
+    assert "# Glovebox Director" not in resolved
 
 
 def test_replace_mode_requires_path_or_inline() -> None:
     data = manifest_data()
     data["agents"]["director"]["prompt"] = {"mode": "replace"}
     with pytest.raises(ValueError, match="requires path or inline"):
-        resolve_role_prompt(CleanRoomManifest.model_validate(data), "director")
+        resolve_role_prompt(GloveboxManifest.model_validate(data), "director")
 
 
 def test_variables_and_extra_vars_interpolate_without_breaking_literal_braces() -> None:
@@ -139,7 +139,7 @@ def test_variables_and_extra_vars_interpolate_without_breaking_literal_braces() 
         "variables": {"custom": "configured"},
     }
     resolved = resolve_role_prompt(
-        CleanRoomManifest.model_validate(data),
+        GloveboxManifest.model_validate(data),
         "director",
         extra_vars={"custom": "override"},
     )
@@ -165,8 +165,8 @@ def test_custom_worker_defaults_to_generic_builtin_prompt() -> None:
         "allowedTools": ["inspect_upstream_snapshot"],
         "writablePaths": [],
     }
-    resolved = resolve_role_prompt(CleanRoomManifest.model_validate(data), "worker:analyzer")
-    assert resolved.startswith("# Clean Room Worker")
+    resolved = resolve_role_prompt(GloveboxManifest.model_validate(data), "worker:analyzer")
+    assert resolved.startswith("# Glovebox Worker")
 
 
 def test_custom_base_file_resolves_relative_to_manifest_dir(tmp_path: Path) -> None:
@@ -175,7 +175,7 @@ def test_custom_base_file_resolves_relative_to_manifest_dir(tmp_path: Path) -> N
     data = manifest_data()
     data["agents"]["director"]["prompt"] = {"base": "custom_base.md"}
     resolved = resolve_role_prompt(
-        CleanRoomManifest.model_validate(data), "director", manifest_dir=tmp_path
+        GloveboxManifest.model_validate(data), "director", manifest_dir=tmp_path
     )
     assert resolved == "Custom base for director."
 
@@ -190,6 +190,6 @@ def test_prompts_directory_is_discovered_from_manifest_ancestors(tmp_path: Path)
     data = manifest_data()
     data["agents"]["director"]["prompt"] = {"base": "custom.md"}
     resolved = resolve_role_prompt(
-        CleanRoomManifest.model_validate(data), "director", manifest_dir=manifest_dir
+        GloveboxManifest.model_validate(data), "director", manifest_dir=manifest_dir
     )
     assert resolved == "Repo prompt."

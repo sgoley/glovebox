@@ -4,7 +4,7 @@ SELECT
     customer_name,
     CASE
         WHEN email IS NULL THEN NULL
-        ELSE sha256('cleanroom-jaffle-conformance-v1' || lower(trim(CAST(email AS VARCHAR))))
+        ELSE sha256('glovebox-jaffle-conformance-v1' || lower(trim(CAST(email AS VARCHAR))))
     END AS email_hash,
     '[REDACTED]' AS phone,
     CAST(signup_date AS DATE) AS signup_date

@@ -1,0 +1,300 @@
+specVersion: v1alpha1
+name: snowflake-spcs-zero-egress
+description: Zero-egress Snowflake sandbox running inside Snowpark Container Services with Cortex inference and governed tools.
+
+runtime:
+  base: "ghcr.io/<owner>/glovebox:dbt-snowflake"
+  features:
+    - dbt-core
+    - dbt-snowflake
+    - sqlfluff
+    - orchestrator-shim/airflow
+  mounts:
+    workspace: /workspace
+    fixtures: /fixtures
+    state: /state
+    artifacts: /artifacts
+  agentSlot:
+    enabled: true
+    readOnlyPaths:
+      - /fixtures
+    writablePaths:
+      - /workspace
+      - /state
+      - /artifacts
+
+time:
+  asOf: "2024-03-31T00:00:00Z"
+  timezone: UTC
+  ticks:
+    - id: baseline
+      at: "2024-03-31T00:00:00Z"
+      fixtures:
+        - /fixtures/ticks/baseline/orders.csv
+      description: Baseline warehouse-shaped fixture slice at the frozen logical clock.
+    - id: late-arriving-facts
+      at: "2024-04-01T00:00:00Z"
+      fixtures:
+        - /fixtures/ticks/late-arriving-facts/order_events.jsonl
+      description: Replays late facts to verify incremental behavior without wall-clock dependence.
+
+data:
+  schemaSource: dbt-manifest
+  schemaPath: /fixtures/snapshots/dbt/manifest.json
+  piiPolicy:
+    default: pass
+    rules:
+      - match: customers.email
+        action: format_preserving_fake
+      - match: customers.phone
+        action: redact
+      - match: customers.customer_id
+        action: salted_hash
+        params:
+          saltEnv: GLOVEBOX_PII_SALT
+  seeding:
+    strategy: empty
+    immutableSnapshot: true
+    fixtures: []
+
+shims:
+  orchestrator:
+    kind: airflow
+    config:
+      connectionsPath: /fixtures/airflow/connections.yaml
+      variablesPath: /fixtures/airflow/variables.yaml
+  storage:
+    kind: none
+    buckets: []
+  httpReplay:
+    mode: disabled
+
+upstreamSnapshots:
+  - id: dbt-production-artifacts
+    source: dbt-artifacts
+    mountPath: /fixtures/snapshots/dbt
+    readOnly: true
+    artifacts:
+      - manifest.json
+      - run_results.json
+      - catalog.json
+    redactFields:
+      - credentials.password
+      - credentials.token
+      - credentials.private_key
+  - id: airflow-recent-runs
+    source: airflow-runs
+    mountPath: /fixtures/snapshots/airflow-runs.json
+    readOnly: true
+    lookbackHours: 72
+    maxItems: 100
+    redactFields:
+      - conf.api_key
+      - conf.token
+      - conf.password
+      - rendered_fields.secret
+
+toolPolicy:
+  mode: governed-tools-only
+  allowRawSql: false
+  allowLiveUpstreamApis: false
+  untrustedBoundary: true
+  spillMaxBytes: 32768
+  spillDir: /artifacts/spill
+  failLoopThreshold: 3
+  antiPollThreshold: 5
+  requireReceiptsForCompletion: true
+  receiptsDir: /artifacts/receipts
+  auditLogPath: /artifacts/tool-audit.jsonl
+  harnessOwnedActions:
+    - provision_carve_out
+    - pull_upstream_snapshots
+    - apply_guardrails
+    - teardown_carve_out
+    - sweep_orphans
+  allowedAgentTools:
+    - inspect_upstream_snapshot
+    - run_transform
+    - run_tests
+    - diff_schema
+    - diff_data
+    - preview_sample
+    - lint_sql
+    - checkpoint_save
+    - checkpoint_restore
+    - bounded_readonly_query
+
+agents:
+  topology: dual-layer
+  budgets:
+    taskMaxTokens: 500000
+    taskMaxTurns: 60
+    intentMaxTokens: 80000
+    intentMaxTurns: 15
+    wrapUpReserveTokens: 40000
+    wrapUpReserveTurns: 5
+  projection:
+    lineageDepth: 2
+    maxFacts: 12
+    maxSnapshots: 8
+  director:
+    model: cortex-director
+    provider: snowflake-cortex
+    fallbackModels:
+      - cortex-balanced-director
+    operations:
+      - plan
+      - read
+      - review
+      - delegate
+    allowedTools:
+      - inspect_upstream_snapshot
+      - run_tests
+      - diff_schema
+      - diff_data
+      - preview_sample
+      - lint_sql
+      - checkpoint_save
+      - checkpoint_restore
+      - bounded_readonly_query
+    writablePaths: []
+    maxConcurrentWorkers: 3
+    maxDelegationDepth: 1
+    prompt:
+      base: builtin://director
+      mode: append
+      inline: |
+        Treat zero egress as a hard invariant. Use cached upstream snapshots and typed tools rather than live control-plane access, require receipt-backed evidence before closure, and prefer the smallest blast radius that answers the assigned pipeline question.
+      variables:
+        sandbox_name: snowflake-spcs-zero-egress
+        profile_name: snowflake-spcs
+        as_of: "2024-03-31T00:00:00Z"
+        worker_roster: "retriever: retrieve/read; writer: read/write; verifier: read/verify"
+  workers:
+    retriever:
+      model: cortex-fast-worker
+      provider: snowflake-cortex
+      fallbackModels:
+        - cortex-compact-worker
+      description: Read-only retrieval specialist for cached dbt artifacts, Airflow run snapshots, schemas, lineage, and bounded samples.
+      operations:
+        - retrieve
+        - read
+      allowedTools:
+        - inspect_upstream_snapshot
+        - preview_sample
+        - bounded_readonly_query
+      writablePaths: []
+      prompt:
+        base: builtin://worker-retriever
+        mode: append
+        inline: |
+          Use only mounted snapshots and governed read-only tools. Return cited facts, explicit inferences, and evidence gaps; never request live upstream credentials.
+    writer:
+      model: cortex-code-worker
+      provider: snowflake-cortex
+      fallbackModels:
+        - cortex-general-worker
+      description: Scoped implementation worker for deterministic dbt and pipeline changes in the workspace.
+      operations:
+        - read
+        - write
+      allowedTools:
+        - lint_sql
+        - run_transform
+        - run_tests
+        - preview_sample
+      writablePaths:
+        - /workspace
+      prompt:
+        base: builtin://worker-writer
+        mode: append
+        inline: |
+          Implement only assigned files under /workspace. Preserve deterministic logical-clock behavior and idempotent reruns, then produce the narrowest lint, transform, and test evidence available before handback.
+    verifier:
+      model: cortex-fast-worker
+      provider: snowflake-cortex
+      fallbackModels:
+        - cortex-compact-worker
+      description: Independent read-only quality gate for tests, schema contracts, data diffs, idempotency, and receipt completeness.
+      operations:
+        - read
+        - verify
+      allowedTools:
+        - run_tests
+        - diff_schema
+        - diff_data
+        - preview_sample
+        - bounded_readonly_query
+      writablePaths: []
+      prompt:
+        base: builtin://worker-verifier
+        mode: append
+        inline: |
+          Independently verify claimed acceptance criteria. Report exact pass/fail evidence, missing receipts, schema or data regressions, and never convert inconclusive evidence into a pass.
+
+defaultProfile: snowflake-spcs
+profiles:
+  snowflake-spcs:
+    engine: snowflake
+    mode: clone
+    auth: spcs-oauth
+    network: none
+    targetNamespace: "CLONE_SANDBOX_${RUN_ID}"
+    readOnlyNamespaces:
+      - ANALYTICS_BASELINE
+    ttlMinutes: 120
+    orphanSweep:
+      enabled: true
+      namespacePrefix: "CLONE_SANDBOX_"
+      maxAgeMinutes: 180
+    spcs:
+      topology: two-service
+      executionMode: job-service
+      computePool: GLOVEBOX_POOL
+      imageRepository: "/GLOVEBOX_DB/GLOVEBOX_SCHEMA/GLOVEBOX_IMAGES"
+      warehouse: GLOVEBOX_WH
+      fixturesStage: "@GLOVEBOX_FIXTURES"
+      artifactsStage: "@GLOVEBOX_ARTIFACTS"
+      workspaceStage: "@GLOVEBOX_WORKSPACES"
+      serviceRole: GLOVEBOX_SERVICE_ROLE
+      sandboxRole: GLOVEBOX_SANDBOX_ROLE
+      externalAccessIntegrations: []
+      useCortexInference: true
+    limits:
+      memoryMb: 4096
+      threads: 4
+      timeoutSeconds: 1800
+      maxQueries: 250
+    engineOptions:
+      statementTimeoutSeconds: 1800
+      warehouse: GLOVEBOX_WH
+
+verify:
+  - name: sql-style
+    type: sqlfluff
+    config:
+      dialect: snowflake
+      paths:
+        - /workspace/models
+  - name: warehouse-tests
+    type: dbt-test
+    against: snowflake-spcs
+    config:
+      select:
+        - orders
+        - order_events
+  - name: rerun-is-idempotent
+    type: idempotency
+    against: snowflake-spcs
+  - name: schema-contract
+    type: schema-contract
+    against: snowflake-spcs
+    failOnSchemaBreak: true
+  - name: orders-data-diff
+    type: data-diff
+    against: snowflake-spcs
+    config:
+      baseline: /artifacts/baselines/orders.parquet
+      table: orders_daily
+      primaryKey: order_id

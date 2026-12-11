@@ -1,0 +1,698 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/sgoley/glovebox/main/spec/glovebox.schema.json",
+  "title": "Glovebox Data Engineering Sandbox Definition",
+  "description": "Declarative manifest for an isolated, reproducible, data-engineering sandbox environment.",
+  "type": "object",
+  "required": ["specVersion", "name", "profiles"],
+  "additionalProperties": false,
+  "properties": {
+    "specVersion": {
+      "type": "string",
+      "enum": ["v1alpha1"],
+      "description": "Schema version of the Glovebox specification."
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+      "description": "Human-readable identifier for this sandbox definition."
+    },
+    "description": {
+      "type": "string",
+      "description": "Optional summary of what pipelines or workloads this sandbox isolates."
+    },
+    "extends": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Optional list of base manifest paths or URIs to inherit and override."
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base": {
+          "type": "string",
+          "description": "OCI image reference for the slim core runtime."
+        },
+        "features": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Opt-in tooling layers (e.g. dbt-core, dbt-bigquery, sqlfluff, orchestrator-shim/airflow)."
+        },
+        "mounts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "workspace": { "type": "string", "default": "/workspace" },
+            "fixtures": { "type": "string", "default": "/fixtures" },
+            "state": { "type": "string", "default": "/state" },
+            "artifacts": { "type": "string", "default": "/artifacts" }
+          }
+        },
+        "agentSlot": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": false },
+            "readOnlyPaths": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "writablePaths": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "time": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Deterministic logical clock and multi-tick replay configuration.",
+      "properties": {
+        "asOf": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Initial frozen logical timestamp in ISO-8601 format."
+        },
+        "timezone": {
+          "type": "string",
+          "default": "UTC",
+          "description": "IANA timezone name (e.g. UTC, America/New_York)."
+        },
+        "ticks": {
+          "type": "array",
+          "description": "Ordered sequence of logical timestamps and incremental fixture drops.",
+          "items": {
+            "type": "object",
+            "required": ["id", "at"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" },
+              "at": { "type": "string", "format": "date-time" },
+              "fixtures": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "description": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Schema discovery, fixture seeding, sampling, and PII sanitization contract.",
+      "properties": {
+        "schemaSource": {
+          "type": "string",
+          "enum": ["ddl", "dbt-manifest", "information-schema", "iceberg-metadata", "custom"]
+        },
+        "schemaPath": { "type": "string" },
+        "piiPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "default": {
+              "type": "string",
+              "enum": ["pass", "redact", "salted_hash", "format_preserving_fake", "drop"],
+              "default": "pass"
+            },
+            "rules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["match", "action"],
+                "additionalProperties": false,
+                "properties": {
+                  "match": { "type": "string" },
+                  "action": {
+                    "type": "string",
+                    "enum": ["pass", "redact", "salted_hash", "format_preserving_fake", "date_shift", "drop"]
+                  },
+                  "params": { "type": "object" }
+                }
+              }
+            }
+          }
+        },
+        "seeding": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "strategy": {
+              "type": "string",
+              "enum": ["golden-slices", "referential-sample", "profiled-synthetic", "empty", "custom"]
+            },
+            "immutableSnapshot": { "type": "boolean", "default": true },
+            "anchor": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "table": { "type": "string" },
+                "filter": { "type": "string" },
+                "limit": { "type": "integer", "minimum": 1 }
+              }
+            },
+            "fixtures": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "shims": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional lightweight mocks for orchestrators, object storage, and external APIs.",
+      "properties": {
+        "orchestrator": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "type": "string", "enum": ["none", "airflow", "dagster", "prefect"] },
+            "config": { "type": "object" }
+          }
+        },
+        "storage": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "type": "string", "enum": ["none", "local-fs", "minio-ephemeral"] },
+            "buckets": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name", "mode"],
+                "additionalProperties": false,
+                "properties": {
+                  "name": { "type": "string" },
+                  "mode": { "type": "string", "enum": ["ro", "rw"] },
+                  "seedPath": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "httpReplay": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "type": "string", "enum": ["disabled", "replay", "record"] },
+            "cassetteDir": { "type": "string" }
+          }
+        }
+      }
+    },
+    "upstreamSnapshots": {
+      "type": "array",
+      "description": "Read-only operational context snapshots pulled by the trusted host harness before sandbox launch and mounted read-only (replacing live API access to orchestrators, dbt Cloud, or catalogs).",
+      "items": {
+        "type": "object",
+        "required": ["id", "source", "mountPath"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" },
+          "source": {
+            "type": "string",
+            "enum": [
+              "airflow-runs",
+              "dagster-runs",
+              "prefect-runs",
+              "dbt-artifacts",
+              "warehouse-metadata",
+              "catalog-lineage",
+              "custom"
+            ]
+          },
+          "mountPath": {
+            "type": "string",
+            "description": "Read-only path inside the sandbox where the cached snapshot file or directory is mounted (typically under /fixtures/snapshots/)."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "const": true,
+            "default": true,
+            "description": "Upstream context snapshots are strictly read-only inside the sandbox."
+          },
+          "artifacts": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Specific artifact names to pull (e.g. manifest.json, run_results.json, catalog.json)."
+          },
+          "lookbackHours": { "type": "integer", "minimum": 1 },
+          "maxItems": { "type": "integer", "minimum": 1 },
+          "redactFields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "config": { "type": "object" }
+        }
+      }
+    },
+    "toolPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Opinionated boundary separating deterministic harness-owned lifecycle actions from typed, governed tools exposed to agents (e.g. via MCP/Gateway).",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["governed-tools-only", "bounded-sql", "unrestricted-dev"],
+          "default": "governed-tools-only"
+        },
+        "allowRawSql": {
+          "type": "boolean",
+          "default": false,
+          "description": "Must be false in governed-tools-only mode; agents use typed tools instead of unilateral SQL execution."
+        },
+        "allowLiveUpstreamApis": {
+          "type": "boolean",
+          "default": false,
+          "description": "Disallows live API calls to orchestrators/dbt Cloud/catalogs; agents read cached upstreamSnapshots instead."
+        },
+        "harnessOwnedActions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "provision_carve_out",
+              "pull_upstream_snapshots",
+              "apply_guardrails",
+              "teardown_carve_out",
+              "sweep_orphans"
+            ]
+          },
+          "description": "Deterministic lifecycle actions executed strictly by the trusted host/harness outside agent control."
+        },
+        "allowedAgentTools": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "inspect_upstream_snapshot",
+              "run_transform",
+              "run_tests",
+              "diff_schema",
+              "diff_data",
+              "preview_sample",
+              "lint_sql",
+              "checkpoint_save",
+              "checkpoint_restore",
+              "bounded_readonly_query"
+            ]
+          },
+          "description": "Explicit allowlist of typed, audited tools exposed to the agent."
+        },
+        "maxPreviewRows": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 50
+        },
+        "untrustedBoundary": {
+          "type": "boolean",
+          "default": true,
+          "description": "Wrap untrusted tool, snapshot, and worker payloads in code-owned per-message random-nonce data envelopes to harden against indirect prompt injection."
+        },
+        "spillMaxBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "default": 32768,
+          "description": "Maximum inline byte size for tool output before spilling full payloads to spillDir and returning a compact digest."
+        },
+        "spillDir": {
+          "type": "string",
+          "default": "/artifacts/spill"
+        },
+        "failLoopThreshold": {
+          "type": "integer",
+          "minimum": 2,
+          "default": 3,
+          "description": "Number of identical repeated tool failures before tripping the fail-loop circuit breaker."
+        },
+        "antiPollThreshold": {
+          "type": "integer",
+          "minimum": 2,
+          "default": 5,
+          "description": "Maximum consecutive unchanged status/poll invocations before tripping the anti-poll guard."
+        },
+        "requireReceiptsForCompletion": {
+          "type": "boolean",
+          "default": true,
+          "description": "Require machine-captured execution and verification receipts before a run may close as complete."
+        },
+        "receiptsDir": {
+          "type": "string",
+          "default": "/artifacts/receipts"
+        },
+        "auditLogPath": {
+          "type": "string",
+          "default": "/artifacts/tool-audit.jsonl"
+        }
+      }
+    },
+    "agents": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Dual-layer agent orchestration model separating a high-reasoning Director from operation-scoped Worker subagents, with configurable and overridable system prompts.",
+      "properties": {
+        "topology": {
+          "type": "string",
+          "enum": ["single-agent", "dual-layer"],
+          "default": "dual-layer"
+        },
+        "budgets": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Two-tier token and turn budgets for the overall task and individual worker intents, with a wrap-up reserve.",
+          "properties": {
+            "taskMaxTokens": { "type": "integer", "minimum": 1000, "default": 500000 },
+            "taskMaxTurns": { "type": "integer", "minimum": 1, "default": 60 },
+            "intentMaxTokens": { "type": "integer", "minimum": 500, "default": 80000 },
+            "intentMaxTurns": { "type": "integer", "minimum": 1, "default": 15 },
+            "wrapUpReserveTokens": { "type": "integer", "minimum": 0, "default": 40000 },
+            "wrapUpReserveTurns": { "type": "integer", "minimum": 0, "default": 5 }
+          }
+        },
+        "projection": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Bounds for intent-scoped subgraph projections delivered to workers at launch.",
+          "properties": {
+            "lineageDepth": { "type": "integer", "minimum": 0, "maximum": 5, "default": 1 },
+            "maxFacts": { "type": "integer", "minimum": 1, "default": 12 },
+            "maxSnapshots": { "type": "integer", "minimum": 1, "default": 8 }
+          }
+        },
+        "director": {
+          "type": "object",
+          "required": ["model"],
+          "additionalProperties": false,
+          "properties": {
+            "model": {
+              "type": "string",
+              "description": "Model identifier or logical tier for the Director (e.g. frontier-director, claude-opus, gpt-astra, claude-fable)."
+            },
+            "provider": {
+              "type": "string",
+              "default": "host-default",
+              "description": "Provider identifier resolved by the host harness or gateway."
+            },
+            "fallbackModels": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Optional ordered failover model identifiers if the primary model is unavailable or exhausted."
+            },
+            "options": {
+              "type": "object",
+              "description": "Optional provider/model runtime parameters (e.g. reasoning effort, temperature)."
+            },
+            "operations": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": ["plan", "read", "retrieve", "write", "verify", "review", "delegate"]
+              },
+              "default": ["plan", "read", "review", "delegate"]
+            },
+            "allowedTools": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "inspect_upstream_snapshot",
+                  "run_transform",
+                  "run_tests",
+                  "diff_schema",
+                  "diff_data",
+                  "preview_sample",
+                  "lint_sql",
+                  "checkpoint_save",
+                  "checkpoint_restore",
+                  "bounded_readonly_query"
+                ]
+              },
+              "description": "Must be a subset of toolPolicy.allowedAgentTools."
+            },
+            "writablePaths": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "maxConcurrentWorkers": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 3
+            },
+            "maxDelegationDepth": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2,
+              "default": 1
+            },
+            "prompt": { "$ref": "#/$defs/promptConfig" }
+          }
+        },
+        "workers": {
+          "type": "object",
+          "description": "Named worker subagents callable by the Director, scoped by operation class (retrieve, read, write, verify).",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["model", "operations"],
+            "additionalProperties": false,
+            "properties": {
+              "model": {
+                "type": "string",
+                "description": "Model identifier or logical tier for this Worker (e.g. fast-worker, haiku, luna, code-worker)."
+              },
+              "provider": {
+                "type": "string",
+                "default": "host-default"
+              },
+              "fallbackModels": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Optional ordered failover model identifiers for this worker."
+              },
+              "options": { "type": "object" },
+              "description": { "type": "string" },
+              "operations": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "enum": ["retrieve", "read", "write", "verify"]
+                }
+              },
+              "allowedTools": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "inspect_upstream_snapshot",
+                    "run_transform",
+                    "run_tests",
+                    "diff_schema",
+                    "diff_data",
+                    "preview_sample",
+                    "lint_sql",
+                    "checkpoint_save",
+                    "checkpoint_restore",
+                    "bounded_readonly_query"
+                  ]
+                },
+                "description": "Must be a subset of toolPolicy.allowedAgentTools and compatible with worker operations."
+              },
+              "writablePaths": {
+                "type": "array",
+                "items": { "type": "string" },
+                "default": []
+              },
+              "prompt": { "$ref": "#/$defs/promptConfig" }
+            }
+          }
+        }
+      }
+    },
+    "defaultProfile": {
+      "type": "string",
+      "description": "Name of the default execution profile in `profiles`."
+    },
+    "profiles": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/profile"
+      }
+    },
+    "verify": {
+      "type": "array",
+      "description": "Ordered verification hooks evaluated by `glovebox verify`.",
+      "items": {
+        "type": "object",
+        "required": ["type"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string" },
+          "type": {
+            "type": "string",
+            "enum": [
+              "sqlfluff",
+              "dbt-test",
+              "pytest",
+              "idempotency",
+              "data-diff",
+              "schema-contract",
+              "cost-gate",
+              "command"
+            ]
+          },
+          "command": { "type": "string" },
+          "against": { "type": "string" },
+          "failOnSchemaBreak": { "type": "boolean" },
+          "maxBytesDeltaPct": { "type": "number", "minimum": 0 },
+          "config": { "type": "object" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "promptConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Configurable and overridable system prompt definition for a Director or Worker role.",
+      "properties": {
+        "base": {
+          "type": "string",
+          "description": "Built-in prompt URI (e.g. builtin://director, builtin://worker-retriever, builtin://worker-writer, builtin://worker-verifier, builtin://worker) or relative file path."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["append", "replace"],
+          "default": "append",
+          "description": "append preserves the base Glovebox prompt and appends path/inline overrides; replace substitutes the base prompt entirely."
+        },
+        "path": {
+          "type": "string",
+          "description": "Optional path to a custom Markdown/text prompt override file (resolved relative to the manifest)."
+        },
+        "inline": {
+          "type": "string",
+          "description": "Optional inline prompt instructions appended to or replacing the base prompt."
+        },
+        "variables": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Template variables substituted into {{key}} placeholders during prompt rendering."
+        }
+      }
+    },
+    "profile": {
+      "type": "object",
+      "required": ["engine", "mode"],
+      "additionalProperties": false,
+      "properties": {
+        "engine": {
+          "type": "string",
+          "enum": ["duckdb", "postgres", "bigquery", "snowflake", "databricks", "iceberg", "custom"]
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["hermetic", "clone", "hybrid"]
+        },
+        "dialectShim": {
+          "type": "string",
+          "description": "Optional SQL dialect emulated by a local engine (e.g. bigquery, snowflake, postgres)."
+        },
+        "targetNamespace": {
+          "type": "string",
+          "description": "Ephemeral schema/dataset/database pattern (e.g. _sandbox_${RUN_ID})."
+        },
+        "readOnlyNamespaces": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "ttlMinutes": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Automatic expiration TTL for cloud resources."
+        },
+        "orphanSweep": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Policy for reclaiming orphaned carve-out clones/namespaces left behind by crashed or timed-out runs.",
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "namespacePrefix": { "type": "string" },
+            "maxAgeMinutes": { "type": "integer", "minimum": 1, "default": 180 }
+          }
+        },
+        "network": {
+          "type": "string",
+          "enum": ["none", "proxy-only", "allowlist"],
+          "default": "none"
+        },
+        "allowlist": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "auth": {
+          "type": "string",
+          "enum": ["none", "host-broker", "proxy-injected", "spcs-oauth"],
+          "default": "none"
+        },
+        "spcs": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Snowpark Container Services (SPCS) in-account deployment settings for zero-egress Snowflake execution.",
+          "properties": {
+            "topology": {
+              "type": "string",
+              "enum": ["single-service", "two-service"],
+              "default": "two-service"
+            },
+            "executionMode": {
+              "type": "string",
+              "enum": ["job-service", "long-running"],
+              "default": "job-service"
+            },
+            "computePool": { "type": "string", "default": "GLOVEBOX_POOL" },
+            "imageRepository": { "type": "string" },
+            "warehouse": { "type": "string" },
+            "fixturesStage": { "type": "string", "default": "@GLOVEBOX_FIXTURES" },
+            "artifactsStage": { "type": "string", "default": "@GLOVEBOX_ARTIFACTS" },
+            "workspaceStage": { "type": "string", "default": "@GLOVEBOX_WORKSPACES" },
+            "serviceRole": { "type": "string", "default": "GLOVEBOX_SERVICE_ROLE" },
+            "sandboxRole": { "type": "string", "default": "GLOVEBOX_SANDBOX_ROLE" },
+            "externalAccessIntegrations": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": []
+            },
+            "useCortexInference": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "memoryMb": { "type": "integer", "minimum": 64 },
+            "threads": { "type": "integer", "minimum": 1 },
+            "timeoutSeconds": { "type": "integer", "minimum": 1 },
+            "maxBytesBilled": { "type": "integer", "minimum": 1 },
+            "maxTotalBytesBilled": { "type": "integer", "minimum": 1 },
+            "maxQueries": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "engineOptions": {
+          "type": "object",
+          "description": "Backend-specific hardening and configuration flags."
+        }
+      }
+    }
+  }
+}

@@ -5,7 +5,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from cleanroom.adapters.duckdb import DuckDBEngineAdapter
+from glovebox.adapters.duckdb import DuckDBEngineAdapter
 
 
 def write_rows(adapter: DuckDBEngineAdapter, values: list[int]) -> None:

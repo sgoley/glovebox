@@ -11,8 +11,8 @@ build/
 .ruff_cache/
 .mypy_cache/
 
-# Clean Room local state & artifacts
-.cleanroom/
+# Glovebox local state & artifacts
+.glovebox/
 *.duckdb
 *.duckdb.wal
 
