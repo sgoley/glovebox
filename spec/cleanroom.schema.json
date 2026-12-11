@@ -311,6 +311,42 @@
           "minimum": 1,
           "default": 50
         },
+        "untrustedBoundary": {
+          "type": "boolean",
+          "default": true,
+          "description": "Wrap untrusted tool, snapshot, and worker payloads in code-owned per-message random-nonce data envelopes to harden against indirect prompt injection."
+        },
+        "spillMaxBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "default": 32768,
+          "description": "Maximum inline byte size for tool output before spilling full payloads to spillDir and returning a compact digest."
+        },
+        "spillDir": {
+          "type": "string",
+          "default": "/artifacts/spill"
+        },
+        "failLoopThreshold": {
+          "type": "integer",
+          "minimum": 2,
+          "default": 3,
+          "description": "Number of identical repeated tool failures before tripping the fail-loop circuit breaker."
+        },
+        "antiPollThreshold": {
+          "type": "integer",
+          "minimum": 2,
+          "default": 5,
+          "description": "Maximum consecutive unchanged status/poll invocations before tripping the anti-poll guard."
+        },
+        "requireReceiptsForCompletion": {
+          "type": "boolean",
+          "default": true,
+          "description": "Require machine-captured execution and verification receipts before a run may close as complete."
+        },
+        "receiptsDir": {
+          "type": "string",
+          "default": "/artifacts/receipts"
+        },
         "auditLogPath": {
           "type": "string",
           "default": "/artifacts/tool-audit.jsonl"
@@ -327,6 +363,29 @@
           "enum": ["single-agent", "dual-layer"],
           "default": "dual-layer"
         },
+        "budgets": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Two-tier token and turn budgets for the overall task and individual worker intents, with a wrap-up reserve.",
+          "properties": {
+            "taskMaxTokens": { "type": "integer", "minimum": 1000, "default": 500000 },
+            "taskMaxTurns": { "type": "integer", "minimum": 1, "default": 60 },
+            "intentMaxTokens": { "type": "integer", "minimum": 500, "default": 80000 },
+            "intentMaxTurns": { "type": "integer", "minimum": 1, "default": 15 },
+            "wrapUpReserveTokens": { "type": "integer", "minimum": 0, "default": 40000 },
+            "wrapUpReserveTurns": { "type": "integer", "minimum": 0, "default": 5 }
+          }
+        },
+        "projection": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Bounds for intent-scoped subgraph projections delivered to workers at launch.",
+          "properties": {
+            "lineageDepth": { "type": "integer", "minimum": 0, "maximum": 5, "default": 1 },
+            "maxFacts": { "type": "integer", "minimum": 1, "default": 12 },
+            "maxSnapshots": { "type": "integer", "minimum": 1, "default": 8 }
+          }
+        },
         "director": {
           "type": "object",
           "required": ["model"],
@@ -340,6 +399,11 @@
               "type": "string",
               "default": "host-default",
               "description": "Provider identifier resolved by the host harness or gateway."
+            },
+            "fallbackModels": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Optional ordered failover model identifiers if the primary model is unavailable or exhausted."
             },
             "options": {
               "type": "object",
@@ -405,6 +469,11 @@
               "provider": {
                 "type": "string",
                 "default": "host-default"
+              },
+              "fallbackModels": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Optional ordered failover model identifiers for this worker."
               },
               "options": { "type": "object" },
               "description": { "type": "string" },

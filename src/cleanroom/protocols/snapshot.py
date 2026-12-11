@@ -32,7 +32,5 @@ class UpstreamSnapshotCollector(ABC):
         """Return a copy of payload with sensitive fields removed or masked."""
 
     @abstractmethod
-    def write_readonly_cache(
-        self, artifacts: list[SnapshotArtifact], destination: Path
-    ) -> Path:
+    def write_readonly_cache(self, artifacts: list[SnapshotArtifact], destination: Path) -> Path:
         """Write artifacts to a host cache intended to be mounted read-only."""

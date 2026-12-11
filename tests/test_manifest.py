@@ -261,6 +261,35 @@ def test_agents_config_parses_aliases_defaults_and_prompts() -> None:
     assert writer.allowed_tools == ["run_transform", "run_tests"]
 
 
+def test_runtime_guardrail_and_agent_budget_aliases():
+    data = agents_data()
+    data["toolPolicy"].update(
+        {
+            "untrustedBoundary": False,
+            "spillMaxBytes": 4096,
+            "failLoopThreshold": 4,
+            "antiPollThreshold": 6,
+            "requireReceiptsForCompletion": False,
+        }
+    )
+    data["agents"]["budgets"] = {"taskMaxTokens": 2000, "wrapUpReserveTokens": 100}
+    data["agents"]["projection"] = {"lineageDepth": 2, "maxFacts": 3, "maxSnapshots": 4}
+    data["agents"]["director"]["fallbackModels"] = ["backup"]
+    manifest = CleanRoomManifest.model_validate(data)
+    assert manifest.effective_tool_policy.untrusted_boundary is False
+    assert manifest.effective_tool_policy.spill_max_bytes == 4096
+    assert manifest.agents.budgets.task_max_tokens == 2000
+    assert manifest.agents.projection.lineage_depth == 2
+    assert manifest.agents.director.fallback_models == ["backup"]
+
+
+def test_budget_reserve_must_be_below_task_cap():
+    data = agents_data()
+    data["agents"]["budgets"] = {"taskMaxTokens": 1000, "wrapUpReserveTokens": 1000}
+    with pytest.raises(ValidationError, match="wrapUpReserveTokens"):
+        CleanRoomManifest.model_validate(data)
+
+
 def test_agents_reject_director_privilege_escalation() -> None:
     data = agents_data()
     data["agents"]["director"]["allowedTools"].append("bounded_readonly_query")
@@ -285,9 +314,7 @@ def test_read_only_worker_rejects_writable_paths() -> None:
 @pytest.mark.parametrize("tool", ["run_transform", "checkpoint_save", "checkpoint_restore"])
 def test_read_only_worker_rejects_mutating_tools(tool: str) -> None:
     data = agents_data()
-    data["toolPolicy"]["allowedAgentTools"].extend(
-        ["checkpoint_save", "checkpoint_restore"]
-    )
+    data["toolPolicy"]["allowedAgentTools"].extend(["checkpoint_save", "checkpoint_restore"])
     data["agents"]["workers"]["retriever"]["allowedTools"] = [tool]
     with pytest.raises(ValidationError, match="read-only but declares mutating tools"):
         CleanRoomManifest.model_validate(data)

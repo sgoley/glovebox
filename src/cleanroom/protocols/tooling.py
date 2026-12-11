@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from cleanroom.breakers import FailLoopGuard
+from cleanroom.envelope import DataEnvelope, OutputSpiller
 from cleanroom.manifest import ToolPolicy
 
 
@@ -45,10 +47,25 @@ class GovernedTool(ABC):
 class ToolRegistry:
     """Registry that enforces ToolPolicy before dispatching governed tools."""
 
-    def __init__(self, policy: ToolPolicy | None = None, audit_log_path: str | Path | None = None):
+    def __init__(
+        self,
+        policy: ToolPolicy | None = None,
+        audit_log_path: str | Path | None = None,
+        fail_loop_guard: FailLoopGuard | None = None,
+        output_spiller: OutputSpiller | None = None,
+        data_envelope: DataEnvelope | None = None,
+    ):
         self.policy = policy or ToolPolicy()
         self._tools: dict[str, GovernedTool] = {}
         self.audit_log_path = Path(audit_log_path or self.policy.audit_log_path)
+        self.fail_loop_guard = fail_loop_guard or FailLoopGuard(self.policy.fail_loop_threshold)
+        self.output_spiller = output_spiller or OutputSpiller(
+            Path(self.policy.spill_dir), self.policy.spill_max_bytes
+        )
+        self.data_envelope = data_envelope
+
+    def frame_untrusted_output(self, payload: str) -> str:
+        return (self.data_envelope or DataEnvelope()).wrap(payload)
 
     def register(self, tool: GovernedTool) -> None:
         self._tools[tool.name] = tool
@@ -58,7 +75,30 @@ class ToolRegistry:
         tool = self._tools.get(invocation.name)
         if tool is None:
             raise ToolPolicyViolationError(f"Tool is not registered: {invocation.name}")
-        result = tool.invoke(invocation)
+        try:
+            result = tool.invoke(invocation)
+        except Exception as exc:
+            self.fail_loop_guard.failure(invocation.name, invocation.arguments, str(exc))
+            result = ToolResult(invocation.name, False, error=str(exc))
+        if result.success:
+            self.fail_loop_guard.success()
+        elif result.error:
+            self.fail_loop_guard.failure(invocation.name, invocation.arguments, result.error)
+        if isinstance(result.output, str):
+            metadata = dict(result.metadata)
+            spill = self.output_spiller.spill(result.output)
+            payload = result.output
+            if spill is not None:
+                metadata["spill"] = {
+                    "digest": spill.digest,
+                    "head": spill.head,
+                    "spill_path": spill.spill_path,
+                    "byte_count": spill.byte_count,
+                }
+                payload = json.dumps(metadata["spill"], sort_keys=True)
+            if self.policy.untrusted_boundary:
+                metadata["framed_output"] = self.frame_untrusted_output(payload)
+            result = ToolResult(result.name, result.success, payload, result.error, metadata)
         self._audit(invocation, result)
         return result
 

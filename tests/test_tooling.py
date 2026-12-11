@@ -66,3 +66,28 @@ def test_registry_allows_raw_sql_in_bounded_mode(tmp_path: Path) -> None:
     tool_registry.register(SqlTool())
     result = tool_registry.invoke(ToolInvocation("bounded_readonly_query", sql="SELECT 1"))
     assert result.success is True
+
+
+def test_registry_frames_string_output_and_spills_large_payload(tmp_path: Path) -> None:
+    policy = ToolPolicy.model_validate(
+        {
+            "mode": "governed-tools-only",
+            "allowedAgentTools": ["preview_sample"],
+            "spillMaxBytes": 1024,
+            "spillDir": str(tmp_path / "spill"),
+        }
+    )
+
+    class TextTool(GovernedTool):
+        name = "preview_sample"
+
+        def invoke(self, invocation):
+            return ToolResult(self.name, True, "CLEANROOM_DATA" + "x" * 1100)
+
+    registry = ToolRegistry(policy, audit_log_path=tmp_path / "audit.jsonl")
+    registry.register(TextTool())
+    result = registry.invoke(ToolInvocation("preview_sample"))
+    assert result.metadata["spill"]["byte_count"] > 1024
+    assert "framed_output" in result.metadata
+    assert result.metadata["framed_output"].count("CLEANROOM_DATA") == 2
+    assert "cleanroom-data-marker-removed" in result.metadata["framed_output"]

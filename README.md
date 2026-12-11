@@ -198,6 +198,8 @@ Cloud carve-outs carry an explicit `targetNamespace`, `ttlMinutes`, and `orphanS
 
 Agents receive only the explicit `allowedAgentTools` registry: typed operations such as `run_transform`, `run_tests`, `diff_schema`, `diff_data`, `preview_sample`, `checkpoint_save`, and `checkpoint_restore`. Invocations are policy-checked before dispatch and appended to `/artifacts/tool-audit.jsonl`. Free-form query freedom is a deliberate opt-in mode, never the default.
 
+Code frames untrusted tool results, snapshots, and worker handbacks in per-message nonce envelopes (`[[CLEANROOM_DATA nonce=...]] ... [[END_CLEANROOM_DATA nonce=...]]`); prompts cannot mint trusted envelopes. Oversized output spills to `/artifacts/spill/`, with a compact digest kept inline.
+
 ### 03 · Pre-launch read-only upstream snapshots
 
 Operational context matters, but live control-plane tokens do not belong in a sandbox. Before launch, the trusted host pulls bounded snapshots of Airflow, Dagster, or Prefect run history plus dbt artifacts such as `manifest.json`, `run_results.json`, and `catalog.json`; redacts configured fields; and mounts the results read-only under `/fixtures/snapshots/`.
@@ -227,6 +229,8 @@ The safest credential is the one the container never sees. Warehouse authenticat
 
 Local execution is hardened before user or agent SQL runs. The DuckDB baseline applies four lockdown flags — `enable_external_access=false`, `autoload_known_extensions=false`, `autoinstall_known_extensions=false`, and `lock_configuration=true` — alongside memory, thread, timeout, bytes-billed, total-bytes-billed, and query-count caps. See [`docker/duckdb_init.sql`](docker/duckdb_init.sql).
 
+The container entrypoint runs `cleanroom selftest` before workloads and fails closed if isolation checks fail. Startup requires non-root execution and checks DuckDB lockdown and credential leakage; read-only fixture enforcement can also be required.
+
 ### 07 · Data-aware, tamper-proof verification
 
 Passing unit tests does not prove a pipeline correct. Verification is therefore declarative, ordered, and data-aware:
@@ -242,6 +246,8 @@ Passing unit tests does not prove a pipeline correct. Verification is therefore 
 
 Baselines live outside the agent-writable workspace; evidence lands in `/artifacts`. Agents can consume the standard they are measured against, but they cannot mutate it.
 
+Executions emit machine-generated receipts in `/artifacts/receipts/`. With `requireReceiptsForCompletion` enabled, closure requires passing receipts for required gates and every impacted downstream model; prose alone cannot mark a run complete.
+
 ### 08 · Composable OCI layers & thin orchestrator shims
 
 The image graph is deliberately boring: `core → dbt → adapter`. `core` carries the non-root runtime, `uv`, the `cleanroom` CLI, hardened DuckDB support, and SQL parsing. `dbt` adds transformation tooling. Warehouse adapter images add exactly one dependency family each. Pick the smallest layer that can run the work.
@@ -253,6 +259,8 @@ Airflow, Dagster, and Prefect shims are intentionally thin. They provide metadat
 `agents.topology: dual-layer` separates high-stakes reasoning from bounded execution. The **Director** is a high-reasoning planner and reviewer (`plan`, `read`, `review`, `delegate`) that orients from snapshots, manages checkpoints, decomposes blast radius, and accepts work only with evidence. **Workers** are operation-scoped executors: `retrieve`/`read` specialists extract compact facts, `read`/`write` specialists mutate only assigned files, and `read`/`verify` specialists independently test, diff, and gate the result.
 
 The privilege model is deliberately asymmetric. Retrieval and verification workers default to `writablePaths: []`; writers are confined to explicit paths such as `/workspace`; and every Director or Worker tool must remain a subset of `toolPolicy.allowedAgentTools`. Neither layer can invoke harness-owned lifecycle actions, mutate fixtures or verification baselines, or escalate a worker beyond its operation class.
+
+The catalog/lineage graph stays distinct from the per-run intent/evidence graph. Workers receive bounded projections for target assets and relevant lineage, with omitted facts and snapshots made explicit. Two-tier task and worker budgets preserve a wrap-up reserve; fail-loop and anti-poll breakers stop unproductive retries, and the Director pivots or escalates when a worker trips a breaker.
 
 Model binding stays logical and host-resolved rather than vendor-specific: a manifest can pair a `frontier-director` tier with `fast-worker` retrieval/verification and `code-worker` implementation tiers. The comprehensive example in [`examples/hybrid-warehouse/cleanroom.yaml`](examples/hybrid-warehouse/cleanroom.yaml) demonstrates the pattern.
 
@@ -308,6 +316,7 @@ Standard environment variables include `CLEANROOM_WORKSPACE`, `CLEANROOM_FIXTURE
 - Abstract protocols for all 8 layers: runtime, state virtualization, seeding, logical time, shims, security/tooling, verification, and checkpointing.
 - Four primary database adapter contracts (`duckdb`, `bigquery`, `snowflake`, `databricks`) with a dry-run lifecycle planner; DuckDB is executable locally while cloud executors remain Phase 2 work.
 - Dual-layer Director + Worker orchestration schema and built-in role prompt templates under `prompts/`.
+- Runtime defense contracts for code-owned nonce envelopes, spill bounds, dual-graph intent projections, two-tier budgets, fail-loop and anti-poll breakers, receipt-backed completion, and fail-closed `cleanroom selftest` startup.
 - Governed-tool registry with policy enforcement and append-only audit records.
 - Airflow, Dagster, and Prefect shim skeletons.
 - Slim multi-architecture OCI image targets and GHCR publishing workflows.

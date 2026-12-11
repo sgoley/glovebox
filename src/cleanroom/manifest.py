@@ -74,9 +74,7 @@ class SamplingAnchor(CleanRoomModel):
 
 class SeedingConfig(CleanRoomModel):
     strategy: (
-        Literal[
-            "golden-slices", "referential-sample", "profiled-synthetic", "empty", "custom"
-        ]
+        Literal["golden-slices", "referential-sample", "profiled-synthetic", "empty", "custom"]
         | None
     ) = None
     immutable_snapshot: bool = Field(default=True, alias="immutableSnapshot")
@@ -178,6 +176,7 @@ class DirectorAgentConfig(CleanRoomModel):
     model: str
     provider: str = "host-default"
     options: dict[str, Any] = Field(default_factory=dict)
+    fallback_models: list[str] = Field(default_factory=list, alias="fallbackModels")
     operations: list[DirectorOperation] = Field(
         default_factory=lambda: ["plan", "read", "review", "delegate"]
     )
@@ -192,6 +191,7 @@ class WorkerAgentConfig(CleanRoomModel):
     model: str
     provider: str = "host-default"
     options: dict[str, Any] = Field(default_factory=dict)
+    fallback_models: list[str] = Field(default_factory=list, alias="fallbackModels")
     description: str | None = None
     operations: list[AgentOperation] = Field(min_length=1)
     allowed_tools: list[AgentToolName] = Field(default_factory=list, alias="allowedTools")
@@ -199,16 +199,39 @@ class WorkerAgentConfig(CleanRoomModel):
     prompt: PromptConfig | None = None
 
 
+class AgentBudgetsConfig(CleanRoomModel):
+    task_max_tokens: int = Field(default=500000, ge=1000, alias="taskMaxTokens")
+    task_max_turns: int = Field(default=60, ge=1, alias="taskMaxTurns")
+    intent_max_tokens: int = Field(default=80000, ge=500, alias="intentMaxTokens")
+    intent_max_turns: int = Field(default=15, ge=1, alias="intentMaxTurns")
+    wrap_up_reserve_tokens: int = Field(default=40000, ge=0, alias="wrapUpReserveTokens")
+    wrap_up_reserve_turns: int = Field(default=5, ge=0, alias="wrapUpReserveTurns")
+
+    @model_validator(mode="after")
+    def reserve_below_task_caps(self) -> AgentBudgetsConfig:
+        if self.wrap_up_reserve_tokens and self.wrap_up_reserve_tokens >= self.task_max_tokens:
+            raise ValueError("wrapUpReserveTokens must be below taskMaxTokens")
+        if self.wrap_up_reserve_turns and self.wrap_up_reserve_turns >= self.task_max_turns:
+            raise ValueError("wrapUpReserveTurns must be below taskMaxTurns")
+        return self
+
+
+class ProjectionConfig(CleanRoomModel):
+    lineage_depth: int = Field(default=1, ge=0, le=5, alias="lineageDepth")
+    max_facts: int = Field(default=12, ge=1, alias="maxFacts")
+    max_snapshots: int = Field(default=8, ge=1, alias="maxSnapshots")
+
+
 class AgentsConfig(CleanRoomModel):
     topology: Literal["single-agent", "dual-layer"] = "dual-layer"
     director: DirectorAgentConfig | None = None
     workers: dict[str, WorkerAgentConfig] = Field(default_factory=dict)
+    budgets: AgentBudgetsConfig | None = None
+    projection: ProjectionConfig | None = None
 
 
 class ToolPolicy(CleanRoomModel):
-    mode: Literal["governed-tools-only", "bounded-sql", "unrestricted-dev"] = (
-        "governed-tools-only"
-    )
+    mode: Literal["governed-tools-only", "bounded-sql", "unrestricted-dev"] = "governed-tools-only"
     allow_raw_sql: bool = Field(default=False, alias="allowRawSql")
     allow_live_upstream_apis: bool = Field(default=False, alias="allowLiveUpstreamApis")
     harness_owned_actions: list[HarnessOwnedAction] = Field(
@@ -218,6 +241,15 @@ class ToolPolicy(CleanRoomModel):
         default_factory=list, alias="allowedAgentTools"
     )
     max_preview_rows: int = Field(default=50, ge=1, alias="maxPreviewRows")
+    untrusted_boundary: bool = Field(default=True, alias="untrustedBoundary")
+    spill_max_bytes: int = Field(default=32768, ge=1024, alias="spillMaxBytes")
+    spill_dir: str = Field(default="/artifacts/spill", alias="spillDir")
+    fail_loop_threshold: int = Field(default=3, ge=2, alias="failLoopThreshold")
+    anti_poll_threshold: int = Field(default=5, ge=2, alias="antiPollThreshold")
+    require_receipts_for_completion: bool = Field(
+        default=True, alias="requireReceiptsForCompletion"
+    )
+    receipts_dir: str = Field(default="/artifacts/receipts", alias="receiptsDir")
     audit_log_path: str = Field(default="/artifacts/tool-audit.jsonl", alias="auditLogPath")
 
     @model_validator(mode="after")
@@ -322,9 +354,7 @@ class CleanRoomManifest(CleanRoomModel):
             if "write" in worker.operations:
                 continue
             if worker.writable_paths:
-                raise ValueError(
-                    f"agents.workers.{name} is read-only but declares writablePaths"
-                )
+                raise ValueError(f"agents.workers.{name} is read-only but declares writablePaths")
             mutating = sorted(set(worker.allowed_tools) & mutating_tools)
             if mutating:
                 raise ValueError(

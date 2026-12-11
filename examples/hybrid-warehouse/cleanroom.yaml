@@ -113,6 +113,13 @@ toolPolicy:
   mode: governed-tools-only
   allowRawSql: false
   allowLiveUpstreamApis: false
+  untrustedBoundary: true
+  spillMaxBytes: 32768
+  spillDir: /artifacts/spill
+  failLoopThreshold: 3
+  antiPollThreshold: 5
+  requireReceiptsForCompletion: true
+  receiptsDir: /artifacts/receipts
   harnessOwnedActions:
     - provision_carve_out
     - pull_upstream_snapshots
@@ -132,8 +139,21 @@ toolPolicy:
 
 agents:
   topology: dual-layer
+  budgets:
+    taskMaxTokens: 500000
+    taskMaxTurns: 60
+    intentMaxTokens: 80000
+    intentMaxTurns: 15
+    wrapUpReserveTokens: 40000
+    wrapUpReserveTurns: 5
+  projection:
+    lineageDepth: 2
+    maxFacts: 12
+    maxSnapshots: 8
   director:
     model: frontier-director
+    fallbackModels:
+      - balanced-director
     provider: host-default
     operations:
       - plan
@@ -165,6 +185,8 @@ agents:
   workers:
     retriever:
       model: fast-worker
+      fallbackModels:
+        - compact-worker
       provider: host-default
       description: Read-only retrieval specialist for upstream snapshots, schemas, lineage, and bounded samples.
       operations:
@@ -181,6 +203,8 @@ agents:
           Prioritize recent run state, schema and lineage facts, and the smallest bounded samples needed to establish blast radius. Return only cited facts, explicit inferences, and evidence gaps.
     writer:
       model: code-worker
+      fallbackModels:
+        - general-worker
       provider: host-default
       description: Scoped implementation worker for deterministic transformation and pipeline changes in the workspace.
       operations:
@@ -200,6 +224,8 @@ agents:
           Implement only assigned files under /workspace. Preserve deterministic logical-clock behavior and idempotent reruns, then run the narrowest lint, transform, and test evidence available before handback.
     verifier:
       model: fast-worker
+      fallbackModels:
+        - compact-worker
       provider: host-default
       description: Independent read-only quality gate for tests, schema contracts, data diffs, idempotency, and cost evidence.
       operations:

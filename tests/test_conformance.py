@@ -18,9 +18,13 @@ def test_duckdb_local_conformance_end_to_end(tmp_path: Path) -> None:
     assert all(report.phases.values()) is True
     assert len(report.phases) == 5
     adversarial = [probe for probe in report.probes if probe.category == "adversarial"]
-    assert len(adversarial) == 8
+    assert len(adversarial) == 10
     assert all(probe.passed for probe in adversarial)
     assert all(probe.passed for probe in report.probes if probe.category == "positive")
+    probe_names = {probe.name for probe in report.probes}
+    assert "envelope_nonce_neutralization" in probe_names
+    assert "fail_loop_circuit_breaker" in probe_names
+    assert "receipt_gate_and_tamper_detection" in probe_names
     assert report.mutation_diff.passed is True
     assert report.mutation_diff.missing_tables == []
     assert report.mutation_diff.unexpected_tables == []

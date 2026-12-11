@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -43,6 +46,10 @@ def _print_agents(manifest: CleanRoomManifest) -> None:
         return
     print("agents:")
     print(f"  topology: {agents.topology}")
+    if agents.budgets:
+        print(f"  budgets: {agents.budgets.model_dump(by_alias=True)}")
+    if agents.projection:
+        print(f"  projection: {agents.projection.model_dump(by_alias=True)}")
     if agents.director is not None:
         director = agents.director
         operations = ",".join(director.operations) if director.operations else "none"
@@ -118,6 +125,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
     print(f"  mode: {policy.mode}")
     print(f"  allowRawSql: {str(policy.allow_raw_sql).lower()}")
     print(f"  allowLiveUpstreamApis: {str(policy.allow_live_upstream_apis).lower()}")
+    print(f"  untrustedBoundary: {str(policy.untrusted_boundary).lower()}")
+    print(f"  failLoopThreshold: {policy.fail_loop_threshold}")
+    print(f"  requireReceiptsForCompletion: {str(policy.require_receipts_for_completion).lower()}")
     tools = ", ".join(policy.allowed_agent_tools) if policy.allowed_agent_tools else "none"
     print(f"  allowedAgentTools: {tools}")
 
@@ -138,6 +148,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
         print("  none")
     return 0
 
+
 def _cmd_plan(args: argparse.Namespace) -> int:
     try:
         manifest = _load(args.manifest)
@@ -155,6 +166,11 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             return 1
 
     policy = manifest.effective_tool_policy
+    print(
+        f"guardrails: untrustedBoundary={str(policy.untrusted_boundary).lower()} "
+        f"failLoopThreshold={policy.fail_loop_threshold} "
+        f"requireReceiptsForCompletion={str(policy.require_receipts_for_completion).lower()}"
+    )
     harness_steps = []
     if manifest.upstream_snapshots:
         harness_steps.append(
@@ -227,6 +243,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         print(f"  {index}. {step}")
     return 0
 
+
 def _cmd_prompt(args: argparse.Namespace) -> int:
     try:
         manifest = _load(args.manifest)
@@ -276,6 +293,73 @@ def _cmd_init(args: argparse.Namespace) -> int:
     target.write_text(yaml.safe_dump(template, sort_keys=False), encoding="utf-8")
     print(f"created {target}")
     return 0
+
+
+def _cmd_selftest(args: argparse.Namespace) -> int:
+    checks: dict[str, bool] = {}
+    try:
+        import duckdb
+
+        connection = duckdb.connect(
+            ":memory:",
+            config={
+                "enable_external_access": "false",
+                "autoload_known_extensions": "false",
+                "autoinstall_known_extensions": "false",
+                "lock_configuration": "true",
+            },
+        )
+        expected = {
+            "enable_external_access": "false",
+            "autoload_known_extensions": "false",
+            "autoinstall_known_extensions": "false",
+            "lock_configuration": "true",
+        }
+        actual = {
+            row[0]: str(row[1]).lower()
+            for row in connection.execute(
+                "SELECT name, value FROM duckdb_settings() WHERE name IN "
+                "('enable_external_access','autoload_known_extensions','autoinstall_known_extensions','lock_configuration')"
+            ).fetchall()
+        }
+        locked = False
+        try:
+            connection.execute("SET enable_external_access = true")
+        except Exception:
+            locked = True
+        checks["duckdb_lockdown"] = all(actual.get(k) == v for k, v in expected.items()) and locked
+    except Exception:
+        checks["duckdb_lockdown"] = False
+    forbidden = (
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "SNOWFLAKE_PRIVATE_KEY",
+        "SNOWFLAKE_PASSWORD",
+        "DATABRICKS_TOKEN",
+        "AIRFLOW_API_TOKEN",
+        "DBT_CLOUD_API_TOKEN",
+    )
+    checks["credential_environment"] = not any(key in os.environ for key in forbidden)
+    if args.require_non_root or os.getenv("CLEANROOM_SELFTEST_NON_ROOT") == "1":
+        checks["non_root"] = hasattr(os, "geteuid") and os.geteuid() != 0
+    if args.require_ro_fixtures or os.getenv("CLEANROOM_REQUIRE_RO_FIXTURES") == "1":
+        fixtures = Path(os.getenv("CLEANROOM_FIXTURES", "/fixtures"))
+        ro = fixtures.is_dir()
+        if ro:
+            try:
+                with tempfile.NamedTemporaryFile(dir=fixtures, prefix=".cleanroom-selftest-"):
+                    ro = False
+            except OSError:
+                ro = True
+        checks["readonly_fixtures"] = ro
+    if args.json:
+        print(json.dumps({"passed": all(checks.values()), "checks": checks}, sort_keys=True))
+    else:
+        for name, passed in checks.items():
+            print(f"{'PASS' if passed else 'FAIL'} {name}")
+        print("selftest passed" if all(checks.values()) else "selftest failed")
+    return 0 if all(checks.values()) else 1
 
 
 def _adapter_or_message(profile: Profile, state_dir: str) -> EngineAdapter | None:
@@ -348,6 +432,12 @@ def build_parser() -> argparse.ArgumentParser:
     init = subcommands.add_parser("init", help="Write a minimal cleanroom.yaml")
     init.add_argument("--name", default="cleanroom-sandbox", help="Sandbox definition name")
     init.set_defaults(handler=_cmd_init)
+
+    selftest = subcommands.add_parser("selftest", help="Run runtime security self-checks")
+    selftest.add_argument("--require-non-root", action="store_true")
+    selftest.add_argument("--require-ro-fixtures", action="store_true")
+    selftest.add_argument("--json", action="store_true")
+    selftest.set_defaults(handler=_cmd_selftest)
 
     for command in ("up", "seed", "reset", "verify", "down"):
         lifecycle = subcommands.add_parser(command, help=f"{command} sandbox lifecycle")

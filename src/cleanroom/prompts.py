@@ -44,8 +44,7 @@ def _candidate_paths(name: str, manifest_dir: Path | None) -> list[Path]:
         else:
             candidates.append(manifest_dir / relative)
             candidates.extend(
-                parent / "prompts" / prompt_name
-                for parent in (manifest_dir, *manifest_dir.parents)
+                parent / "prompts" / prompt_name for parent in (manifest_dir, *manifest_dir.parents)
             )
         module_root = Path(__file__).resolve()
         repo_root = module_root.parents[2]

@@ -175,3 +175,27 @@ def test_prompt_unknown_role_exits_nonzero(tmp_path: Path, capsys) -> None:
     manifest = write_manifest(tmp_path / "cleanroom.yaml", cli_agents_manifest_data())
     assert main(["prompt", str(manifest), "--role", "worker:missing"]) == 1
     assert "Unknown worker role" in capsys.readouterr().err
+
+
+def test_selftest_passes_and_json_reports_checks(monkeypatch, capsys) -> None:
+    for key in (
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "SNOWFLAKE_PRIVATE_KEY",
+        "SNOWFLAKE_PASSWORD",
+        "DATABRICKS_TOKEN",
+        "AIRFLOW_API_TOKEN",
+        "DBT_CLOUD_API_TOKEN",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    assert main(["selftest", "--json"]) == 0
+    output = __import__("json").loads(capsys.readouterr().out)
+    assert output["passed"] is True
+    assert output["checks"]["duckdb_lockdown"] is True
+
+
+def test_selftest_fails_closed_on_forbidden_environment_key(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "present")
+    assert main(["selftest"]) == 1
+    assert "FAIL credential_environment" in capsys.readouterr().out

@@ -29,8 +29,7 @@ class BigQueryEngineAdapter(CloudCarveOutAdapter):
             f"create ephemeral BigQuery dataset {self.qualified_dataset} "
             f"in location {self.location} "
             f"with default_table_expiration_ms={ttl_ms}",
-            f"zero-copy clone or snapshot tables from {source_text} "
-            f"into {self.target_namespace}",
+            f"zero-copy clone or snapshot tables from {source_text} into {self.target_namespace}",
             "enforce read-only access to upstream datasets declared in readOnlyNamespaces: "
             f"{self._read_only_namespaces_text()}",
         ]

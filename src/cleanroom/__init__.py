@@ -9,11 +9,32 @@ from cleanroom.adapters import (
     SnowflakeEngineAdapter,
     get_engine_adapter,
 )
+from cleanroom.breakers import (
+    AntiPollError,
+    AntiPollGuard,
+    BudgetExceededError,
+    BudgetTracker,
+    FailLoopError,
+    FailLoopGuard,
+)
+from cleanroom.envelope import DataEnvelope, OutputSpiller
+from cleanroom.graphs import (
+    AssetGraph,
+    AssetNode,
+    CoverageLedger,
+    FactNode,
+    IntentGraph,
+    IntentNode,
+    WorkerIntentProjection,
+    build_worker_projection,
+)
 from cleanroom.manifest import (
+    AgentBudgetsConfig,
     AgentsConfig,
     CleanRoomManifest,
     DirectorAgentConfig,
     OrphanSweepPolicy,
+    ProjectionConfig,
     PromptConfig,
     ToolPolicy,
     UpstreamSnapshot,
@@ -35,14 +56,32 @@ from cleanroom.protocols import (
     ToolResult,
     UpstreamSnapshotCollector,
 )
+from cleanroom.receipts import ChangeBundle, ExecutionReceipt, GateVerdict, ReceiptGate
 
 __version__ = "0.1.0a1"
 
 __all__ = [
     "AgentOrchestrator",
+    "AgentBudgetsConfig",
+    "AntiPollError",
+    "AntiPollGuard",
+    "AssetGraph",
+    "AssetNode",
+    "BudgetExceededError",
+    "BudgetTracker",
     "AgentsConfig",
     "BUILTIN_PROMPTS",
     "CleanRoomManifest",
+    "ChangeBundle",
+    "CoverageLedger",
+    "DataEnvelope",
+    "ExecutionReceipt",
+    "FactNode",
+    "FailLoopError",
+    "FailLoopGuard",
+    "GateVerdict",
+    "IntentGraph",
+    "IntentNode",
     "DelegationRequest",
     "DelegationResult",
     "DirectorAgentConfig",
@@ -54,6 +93,11 @@ __all__ = [
     "GovernedTool",
     "OrphanSweepPolicy",
     "PromptConfig",
+    "ProjectionConfig",
+    "OutputSpiller",
+    "ReceiptGate",
+    "WorkerIntentProjection",
+    "build_worker_projection",
     "RolePromptResolver",
     "SnowflakeEngineAdapter",
     "SnapshotArtifact",

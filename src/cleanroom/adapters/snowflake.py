@@ -51,9 +51,7 @@ class SnowflakeEngineAdapter(CloudCarveOutAdapter):
         prefixes = (prefix,)
         if prefix in self.managed_orphan_prefixes:
             prefixes = self.managed_orphan_prefixes
-        steps = [
-            f"SHOW DATABASES LIKE '{item}%'" for item in prefixes
-        ]
+        steps = [f"SHOW DATABASES LIKE '{item}%'" for item in prefixes]
         steps.append(
             "DROP DATABASE IF EXISTS <database_name> for each matching clone_* or _sandbox_* "
             f"database older than {max_age_minutes} minutes"
