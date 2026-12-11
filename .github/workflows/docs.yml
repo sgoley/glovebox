@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - "docs/**"
+      - "scripts/docs_hooks.py"
       - "landing/**"
       - "assets/**"
       - "mkdocs.yml"
@@ -41,6 +42,10 @@ jobs:
         env:
           NO_MKDOCS_2_WARNING: "1"
         run: uv run mkdocs build --strict -d site/docs
+      - name: Publish agent indexes at site root
+        run: |
+          cp site/docs/llms.txt site/llms.txt
+          cp site/docs/llms-full.txt site/llms-full.txt
       - name: Assemble landing page
         run: |
           mkdir -p site/assets

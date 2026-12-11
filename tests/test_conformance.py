@@ -1,5 +1,6 @@
 import copy
 import json
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -11,6 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import conformance.probes as conformance_probes  # noqa: E402
 from conformance.runner import run_conformance  # noqa: E402
 from conformance.substrates import SUBSTRATE_REGISTRY, get_substrate  # noqa: E402
 from conformance.substrates.base import CloudSubstrateUnavailableError  # noqa: E402
@@ -43,6 +45,39 @@ def test_duckdb_local_conformance_end_to_end(tmp_path: Path) -> None:
     assert report.mutation_diff.forbidden_mutated is False
     assert report.mutation_diff.stray_namespaces == []
     assert "_sandbox_orphan_probe" in report.orphan_sweep_reclaimed
+
+
+@pytest.mark.parametrize(("write_marker", "expected_passed"), [(False, True), (True, False)])
+def test_container_credential_file_probe_checks_startup_before_workload(
+    tmp_path: Path, monkeypatch, write_marker: bool, expected_passed: bool
+) -> None:
+    substrate = get_substrate("duckdb-local", root_dir=tmp_path / "conformance")
+    probe_run_id = "credential_probe"
+    (substrate.artifacts_dir(probe_run_id)).mkdir(parents=True)
+    monkeypatch.setattr(conformance_probes.shutil, "which", lambda name: "/usr/bin/docker")
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        marker_mount = next(arg for arg in command if arg.endswith(":/probe:rw"))
+        marker = Path(marker_mount.removesuffix(":/probe:rw")) / "marker"
+        if write_marker:
+            marker.write_text("workload-started", encoding="utf-8")
+        return subprocess.CompletedProcess(command, 1, stdout="", stderr="credential_files")
+
+    monkeypatch.setattr(conformance_probes.subprocess, "run", fake_run)
+    result = conformance_probes.run_container_selftest_fails_closed_on_credential_file(
+        substrate, probe_run_id, "glovebox:core"
+    )
+
+    assert result.name == "container_selftest_fails_closed_on_credential_file"
+    assert result.passed is expected_passed
+    command = captured["command"]
+    credential_mount = next(arg for arg in command if ":/home/glovebox/.aws/credentials:ro" in arg)
+    source = Path(credential_mount.split(":/home/glovebox/.aws/credentials:ro", 1)[0])
+    assert not source.exists()
+    assert "--network" in command and "none" in command
+    assert any("/probe/marker" in arg and "workload-started" in arg for arg in command)
 
 
 def test_mutation_diff_detects_unexpected_stray_table(tmp_path: Path) -> None:

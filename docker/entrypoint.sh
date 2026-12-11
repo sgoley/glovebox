@@ -22,7 +22,7 @@ selftest_enabled="${GLOVEBOX_SELFTEST:-1}"
 selftest_enabled="${selftest_enabled,,}"
 if [[ "$selftest_enabled" != "0" && "$selftest_enabled" != "false" && "$selftest_enabled" != "off" && "$selftest_enabled" != "no" \
   && ! ( "${1:-}" == "glovebox" && "${2:-}" == "selftest" ) ]]; then
-  selftest_args=(--require-non-root)
+  selftest_args=(--require-non-root --require-clean-home)
   require_ro_fixtures="${GLOVEBOX_REQUIRE_RO_FIXTURES:-}"
   require_ro_fixtures="${require_ro_fixtures,,}"
   if [[ "$require_ro_fixtures" == "1" || "$require_ro_fixtures" == "true" || "$require_ro_fixtures" == "yes" || "$require_ro_fixtures" == "on" ]]; then

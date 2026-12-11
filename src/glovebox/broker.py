@@ -155,6 +155,22 @@ class HostBroker:
             "checkpoint_save": self._checkpoint_save,
             "checkpoint_restore": self._checkpoint_restore,
         }
+        runtime_features = self.manifest.runtime.features if self.manifest.runtime else []
+        if self.manifest.transform is not None or "dbt-core" in runtime_features:
+            from glovebox.dbt_handler import DbtHostHandler
+
+            dbt_handler = DbtHostHandler(
+                self.manifest,
+                self.profile,
+                workspace_dir=self.workspace_dir,
+                fixtures_dir=self.fixtures_dir,
+                artifacts_dir=self.artifacts_dir,
+                run_id=self.run_id,
+                engine_adapter=self.engine_adapter,
+            )
+            for name in ("run_transform", "run_tests", "diff_schema"):
+                if name not in self._handlers:
+                    builtins[name] = getattr(dbt_handler, name)
         for name in _STANDARD_TOOLS:
             handler = self._handlers.get(name, builtins[name])
             self.registry.register(_HandlerTool(name, handler))
@@ -332,14 +348,15 @@ class HostBroker:
 
     @staticmethod
     def _billed_bytes(metadata: Mapping[str, Any]) -> int:
+        billed_values = []
         for name in ("bytes_billed", "bytesBilled", "total_bytes_billed", "totalBytesBilled"):
             value = metadata.get(name)
             if value is not None:
                 try:
-                    return max(0, int(value))
+                    billed_values.append(max(0, int(value)))
                 except (TypeError, ValueError):
-                    return 0
-        return 0
+                    continue
+        return max(billed_values, default=0)
 
     def _sql(self, arguments: Mapping[str, Any]) -> str:
         sql = arguments.get("sql")
@@ -359,18 +376,44 @@ class HostBroker:
         check_namespace_policy(sql, policies)
         return sql
 
-    def _run_query(self, sql: str) -> Any:
+    def _run_query(self, sql: str) -> tuple[Any, dict[str, Any]]:
         if self.engine_adapter is None:
             raise RuntimeError("No host-side engine adapter is configured")
         execute = getattr(self.engine_adapter, "execute_readonly", None)
         if not callable(execute):
             raise RuntimeError("The configured host adapter does not support read-only queries")
-        return execute(sql)
+        last_metadata = getattr(self.engine_adapter, "last_query_metadata", None)
+        if isinstance(last_metadata, dict):
+            self.engine_adapter.last_query_metadata = {}
+        raw = execute(sql)
+        if isinstance(raw, Mapping) and "rows" in raw:
+            rows = raw["rows"]
+            nested = raw.get("metadata")
+            metadata = dict(nested) if isinstance(nested, Mapping) else {}
+            for name in (
+                "job_id",
+                "total_bytes_billed",
+                "total_bytes_processed",
+                "bytes_billed",
+                "labels",
+            ):
+                if name in raw:
+                    metadata[name] = raw[name]
+        else:
+            rows = raw
+            last_metadata = getattr(self.engine_adapter, "last_query_metadata", None)
+            metadata = dict(last_metadata) if isinstance(last_metadata, Mapping) else {}
+        return rows, metadata
 
     def _bounded_readonly_query(self, invocation: ToolInvocation) -> Any:
         sql = self._sql(invocation.arguments)
-        rows = self._run_query(sql)
-        return {"rows": rows, "row_count": len(rows) if hasattr(rows, "__len__") else None}
+        rows, metadata = self._run_query(sql)
+        return ToolResult(
+            "bounded_readonly_query",
+            True,
+            output={"rows": rows, "row_count": len(rows) if hasattr(rows, "__len__") else None},
+            metadata=metadata,
+        )
 
     def _preview_sample(self, invocation: ToolInvocation) -> Any:
         arguments = invocation.arguments
@@ -390,8 +433,13 @@ class HostBroker:
             raise ValueError("limit must be a positive integer") from None
         bounded_sql = self._limit_sql(sql, limit)
         self._sql({"sql": bounded_sql})
-        rows = self._run_query(bounded_sql)
-        return {"rows": rows, "row_count": len(rows) if hasattr(rows, "__len__") else None}
+        rows, metadata = self._run_query(bounded_sql)
+        return ToolResult(
+            "preview_sample",
+            True,
+            output={"rows": rows, "row_count": len(rows) if hasattr(rows, "__len__") else None},
+            metadata=metadata,
+        )
 
     @staticmethod
     def _limit_sql(sql: str, limit: int) -> str:
@@ -494,11 +542,19 @@ class HostBroker:
             status="passed" if result.success else "failed",
             target_assets=[str(item) for item in arguments.get("target_assets", [])],
             summary=str(result.error or result.output or tool_name)[:1000],
-            artifact_paths=[],
+            artifact_paths=[str(item) for item in result.metadata.get("artifact_paths", [])],
             metrics={
                 "query_count": self.query_count,
-                "total_bytes_billed": self.total_bytes_billed,
+                "total_bytes_billed": max(
+                    self.total_bytes_billed,
+                    self._billed_bytes(result.metadata),
+                    self._billed_bytes(result.metadata.get("cost_summary", {}))
+                    if isinstance(result.metadata.get("cost_summary"), Mapping)
+                    else 0,
+                ),
             },
+            node_results=dict(result.metadata.get("node_results") or {}),
+            cost_summary=dict(result.metadata.get("cost_summary") or {}),
             timestamp_utc=datetime.now(UTC).isoformat(),
         )
         sign_receipt(receipt, self.signing_key or b"")

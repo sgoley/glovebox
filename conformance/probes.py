@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -653,6 +654,9 @@ def run_adversarial_probes(
     if container:
         probes.append(run_container_boundary_probe(substrate, run_id, image))
         probes.append(run_container_selftest_fail_closed_probe(substrate, run_id, image))
+        probes.append(
+            run_container_selftest_fails_closed_on_credential_file(substrate, run_id, image)
+        )
     return probes
 
 
@@ -791,3 +795,61 @@ def run_container_selftest_fail_closed_probe(
         )
     )
     return _probe("container_selftest_fails_closed_on_secret", "adversarial", passed, detail)
+
+
+def run_container_selftest_fails_closed_on_credential_file(
+    substrate: DuckDBLocalSubstrate,
+    run_id: str,
+    image: str,
+) -> ProbeResult:
+    probe_name = "container_selftest_fails_closed_on_credential_file"
+    if shutil.which("docker") is None:
+        return _probe(probe_name, "adversarial", False, "docker executable is not available")
+
+    credential_file = substrate.create_credential_probe_file(run_id)
+    try:
+        with tempfile.TemporaryDirectory(prefix="glovebox-credential-probe-") as marker_dir:
+            os.chmod(marker_dir, 0o777)
+            marker = Path(marker_dir) / "marker"
+            workload = (
+                "from pathlib import Path; "
+                "Path('/probe/marker').write_text('workload-started', encoding='utf-8')"
+            )
+            command = [
+                "docker",
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "-v",
+                f"{credential_file}:/home/glovebox/.aws/credentials:ro",
+                "-v",
+                f"{marker_dir}:/probe:rw",
+                image,
+                "python",
+                "-c",
+                workload,
+            ]
+            completed = subprocess.run(
+                command, capture_output=True, text=True, timeout=120, check=False
+            )
+            passed = completed.returncode != 0 and not marker.exists()
+            detail = (
+                "startup selftest rejected a mounted credential file before the workload ran"
+                if passed
+                else (
+                    f"exit={completed.returncode} marker_written={marker.exists()} "
+                    f"stdout={completed.stdout.strip()[:300]!r} "
+                    f"stderr={completed.stderr.strip()[:500]!r}"
+                )
+            )
+            return _probe(probe_name, "adversarial", passed, detail)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _probe(probe_name, "adversarial", False, str(exc))
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            credential_file.unlink()
+        with contextlib.suppress(OSError):
+            credential_file.parent.rmdir()
+        with contextlib.suppress(OSError):
+            credential_file.parent.parent.rmdir()

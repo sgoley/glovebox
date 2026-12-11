@@ -18,6 +18,7 @@ from glovebox.adapters import (
     PRIMARY_ENGINE_ADAPTERS,
     AdapterNotBoundError,
     get_engine_adapter,
+    is_sandbox_container,
 )
 from glovebox.broker import HostBroker
 from glovebox.manifest import GloveboxManifest, Profile, load_manifest
@@ -28,6 +29,28 @@ from glovebox.runtime_loop import AgentLoopRunner, ClaudeAgentSDKDriver, HostSub
 from glovebox.sessions import SandboxCheckResult, SessionChainManager, SessionHandoff
 from glovebox.spcs import render_spcs_bundle
 from glovebox.verifiers import format_verify_markdown, run_verification_suite
+
+FORBIDDEN_CREDENTIAL_ENV_VARS = (
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "SNOWFLAKE_PRIVATE_KEY",
+    "SNOWFLAKE_PASSWORD",
+    "DATABRICKS_TOKEN",
+    "AIRFLOW_API_TOKEN",
+    "DBT_CLOUD_API_TOKEN",
+    "GLOVEBOX_SIGNING_KEY",
+)
+
+FORBIDDEN_CREDENTIAL_FILES = (
+    ".aws/credentials",
+    ".config/gcloud/application_default_credentials.json",
+    ".snowflake/connections.toml",
+    ".databrickscfg",
+    ".kube/config",
+    ".pi/agent/auth.json",
+    ".netrc",
+)
 
 
 def _manifest_arg(parser: argparse.ArgumentParser) -> None:
@@ -138,6 +161,13 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 
 def _artifact_dir(args: argparse.Namespace) -> Path:
     return Path(getattr(args, "artifacts", ".glovebox/artifacts")).expanduser().resolve()
+
+
+def _resolve_host_executor(args: argparse.Namespace) -> bool:
+    """Resolve explicit CLI opt-in or its environment equivalent."""
+    return bool(getattr(args, "host_executor", False)) or os.environ.get(
+        "GLOVEBOX_HOST_EXECUTOR", ""
+    ).strip().lower() in {"1", "true", "yes"}
 
 
 def _session_manager(
@@ -268,12 +298,17 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
         )
         if max_age < 1:
             raise ValueError("max-age-minutes must be at least 1")
+        adapter = get_engine_adapter(
+            profile,
+            Path(".glovebox/state"),
+            run_id="sweep",
+            bind_host_executor=_resolve_host_executor(args),
+        )
         if not prefix:
             try:
-                prefix = str(get_engine_adapter(profile, run_id="sweep").orphan_prefix)
-            except (KeyError, ValueError, AttributeError):
+                prefix = str(adapter.orphan_prefix)
+            except AttributeError:
                 prefix = "_sandbox_"
-        adapter = get_engine_adapter(profile, Path(".glovebox/state"), run_id="sweep")
         if not args.execute:
             if callable(getattr(adapter, "plan_orphan_sweep", None)):
                 for step in adapter.plan_orphan_sweep(prefix, max_age):
@@ -296,7 +331,12 @@ def _cmd_hold(args: argparse.Namespace) -> int:
         _name, profile = _select_profile(manifest, args.profile)
         if args.retain_hours < 1:
             raise ValueError("retain-hours must be at least 1")
-        adapter = get_engine_adapter(profile, Path(".glovebox/state"), run_id=args.run_id)
+        adapter = get_engine_adapter(
+            profile,
+            Path(".glovebox/state"),
+            run_id=args.run_id,
+            bind_host_executor=_resolve_host_executor(args),
+        )
         family = getattr(
             adapter, "namespace_family", [getattr(adapter, "target_namespace", "local")]
         )
@@ -623,9 +663,16 @@ def _host_broker(
     fixtures: Path,
     artifacts: Path,
     run_id: str,
+    *,
+    bind_host_executor: bool = False,
 ) -> HostBroker:
     selected_name, profile = _select_profile(manifest, profile_name)
-    adapter = get_engine_adapter(profile, workspace / ".glovebox" / "state", run_id=run_id)
+    adapter = get_engine_adapter(
+        profile,
+        workspace / ".glovebox" / "state",
+        run_id=run_id,
+        bind_host_executor=bind_host_executor,
+    )
     return HostBroker(
         manifest,
         profile_name=selected_name,
@@ -652,6 +699,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
             fixtures,
             artifacts,
             run_id="mcp-" + uuid.uuid4().hex[:12],
+            bind_host_executor=_resolve_host_executor(args),
         )
         server = GloveboxMcpServer(broker, role=args.role)
         if args.transport == "stdio":
@@ -673,7 +721,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
         fixtures = Path(args.fixtures or ".glovebox/fixtures").expanduser().resolve()
         artifacts = Path(args.artifacts or ".glovebox/artifacts").expanduser().resolve()
         run_id = "run-" + uuid.uuid4().hex[:12]
-        broker = _host_broker(manifest, profile_name, workspace, fixtures, artifacts, run_id)
+        host_executor = _resolve_host_executor(args)
+        broker = _host_broker(
+            manifest,
+            profile_name,
+            workspace,
+            fixtures,
+            artifacts,
+            run_id,
+            bind_host_executor=host_executor,
+        )
         runtime = manifest.agents.runtime if manifest.agents else None
         adapter_name = runtime.adapter if runtime else "generic-mcp"
         host_name = runtime.host if runtime else "local"
@@ -741,6 +798,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 "--artifacts",
                 str(artifacts),
             ]
+            if host_executor:
+                mcp_command.append("--host-executor")
             driver = ClaudeAgentSDKDriver(
                 manifest,
                 mcp_command=mcp_command,
@@ -844,17 +903,18 @@ def _cmd_selftest(args: argparse.Namespace) -> int:
         checks["duckdb_lockdown"] = all(actual.get(k) == v for k, v in expected.items()) and locked
     except Exception:
         checks["duckdb_lockdown"] = False
-    forbidden = (
-        "AWS_SECRET_ACCESS_KEY",
-        "AWS_SESSION_TOKEN",
-        "GOOGLE_APPLICATION_CREDENTIALS",
-        "SNOWFLAKE_PRIVATE_KEY",
-        "SNOWFLAKE_PASSWORD",
-        "DATABRICKS_TOKEN",
-        "AIRFLOW_API_TOKEN",
-        "DBT_CLOUD_API_TOKEN",
+    checks["credential_environment"] = not any(
+        key in os.environ for key in FORBIDDEN_CREDENTIAL_ENV_VARS
     )
-    checks["credential_environment"] = not any(key in os.environ for key in forbidden)
+    if (
+        args.require_clean_home
+        or os.environ.get("GLOVEBOX_SELFTEST_CLEAN_HOME") == "1"
+        or is_sandbox_container()
+    ):
+        home = Path(os.environ["HOME"]) if "HOME" in os.environ else Path.home()
+        checks["credential_files"] = not any(
+            (home / relative_path).exists() for relative_path in FORBIDDEN_CREDENTIAL_FILES
+        )
     if args.require_non_root or os.getenv("GLOVEBOX_SELFTEST_NON_ROOT") == "1":
         checks["non_root"] = hasattr(os, "geteuid") and os.geteuid() != 0
     if args.require_ro_fixtures or os.getenv("GLOVEBOX_REQUIRE_RO_FIXTURES") == "1":
@@ -876,10 +936,12 @@ def _cmd_selftest(args: argparse.Namespace) -> int:
     return 0 if all(checks.values()) else 1
 
 
-def _adapter_or_message(profile: Profile, state_dir: str) -> EngineAdapter | None:
+def _adapter_or_message(
+    profile: Profile, state_dir: str, *, bind_host_executor: bool = False
+) -> EngineAdapter | None:
     try:
-        return get_engine_adapter(profile, Path(state_dir))
-    except (KeyError, ValueError) as exc:
+        return get_engine_adapter(profile, Path(state_dir), bind_host_executor=bind_host_executor)
+    except (KeyError, OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return None
 
@@ -892,7 +954,9 @@ def _lifecycle(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 1
 
-    adapter = _adapter_or_message(profile, args.state_dir)
+    adapter = _adapter_or_message(
+        profile, args.state_dir, bind_host_executor=_resolve_host_executor(args)
+    )
     if adapter is None:
         return 1
     try:
@@ -924,6 +988,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subcommands = parser.add_subparsers(dest="command", required=True)
 
+    def add_host_executor_option(command_parser: argparse.ArgumentParser) -> None:
+        command_parser.add_argument(
+            "--host-executor",
+            action="store_true",
+            help=(
+                "Opt in to binding host-side cloud credentials/executors (also via "
+                "GLOVEBOX_HOST_EXECUTOR=1); refused inside sandbox containers"
+            ),
+        )
+
     validate = subcommands.add_parser("validate", help="Validate a manifest")
     _manifest_arg(validate)
     validate.set_defaults(handler=_cmd_validate)
@@ -952,6 +1026,7 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument("--workspace", help="Workspace directory")
     mcp.add_argument("--fixtures", help="Read-only fixture directory")
     mcp.add_argument("--artifacts", help="Artifact output directory")
+    add_host_executor_option(mcp)
     mcp.set_defaults(handler=_cmd_mcp)
 
     run = subcommands.add_parser("run", help="Run the configured Director and Worker loop")
@@ -962,6 +1037,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--workspace", help="Workspace directory")
     run.add_argument("--fixtures", help="Read-only fixture directory")
     run.add_argument("--artifacts", help="Artifact output directory")
+    add_host_executor_option(run)
     run.set_defaults(handler=_cmd_run)
 
     spcs = subcommands.add_parser("spcs", help="Snowpark Container Services utilities")
@@ -980,6 +1056,7 @@ def build_parser() -> argparse.ArgumentParser:
     selftest = subcommands.add_parser("selftest", help="Run runtime security self-checks")
     selftest.add_argument("--require-non-root", action="store_true")
     selftest.add_argument("--require-ro-fixtures", action="store_true")
+    selftest.add_argument("--require-clean-home", action="store_true")
     selftest.add_argument("--json", action="store_true")
     selftest.set_defaults(handler=_cmd_selftest)
 
@@ -1000,6 +1077,7 @@ def build_parser() -> argparse.ArgumentParser:
     sweep.add_argument("--prefix", help="Namespace or filesystem prefix")
     sweep.add_argument("--max-age-minutes", type=int, help="Minimum orphan age")
     sweep.add_argument("--execute", action="store_true", help="Delete the planned candidates")
+    add_host_executor_option(sweep)
     sweep.set_defaults(handler=_cmd_sweep)
 
     hold = subcommands.add_parser("hold", help="Apply or display a review retention hold")
@@ -1007,6 +1085,7 @@ def build_parser() -> argparse.ArgumentParser:
     hold.add_argument("--profile", required=True, help="Profile to use")
     hold.add_argument("--run-id", required=True, help="Run identifier whose namespace to hold")
     hold.add_argument("--retain-hours", required=True, type=int, help="Retention period")
+    add_host_executor_option(hold)
     hold.set_defaults(handler=_cmd_hold)
 
     lock_check = subcommands.add_parser("lock-check", help="Check dependency lockfile drift")
@@ -1065,6 +1144,7 @@ def build_parser() -> argparse.ArgumentParser:
         lifecycle.add_argument(
             "--state-dir", default=".glovebox/state", help="Local state directory"
         )
+        add_host_executor_option(lifecycle)
         lifecycle.set_defaults(handler=_lifecycle)
 
     return parser

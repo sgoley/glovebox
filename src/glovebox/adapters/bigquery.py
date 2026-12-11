@@ -8,12 +8,28 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
-from glovebox.adapters.base import _RUN_ID, CloudCarveOutAdapter
+from glovebox.adapters.base import _RUN_ID, CloudCarveOutAdapter, check_namespace_policy
 from glovebox.manifest import Profile
 from glovebox.protocols.engine import EngineState
 
 _SWEEP_PREFIX = re.compile(r"^_[a-z0-9_]+_$|^sandbox_[a-z0-9_]*$")
 _REGION = re.compile(r"[A-Za-z0-9-]+")
+
+
+def _sanitize_bq_label(value: str) -> str:
+    normalized = re.sub(r"[^a-z0-9_-]+", "-", str(value).lower())
+    normalized = normalized.strip("-_")[:63]
+    return normalized or "run"
+
+
+sanitize_bq_label = _sanitize_bq_label
+
+
+def _same_access_entry(left: Any, right: Any) -> bool:
+    return all(
+        _first_value(left, name) == _first_value(right, name)
+        for name in ("role", "entity_type", "entity_id")
+    )
 
 
 def _value(record: Any, name: str, default: Any = None) -> Any:
@@ -68,6 +84,7 @@ class BigQueryExecutor:
         self._client = client
         self.project = project or getattr(client, "project", None)
         self.location = location
+        self.last_query_metadata: dict[str, Any] = {}
 
     def provision_family(
         self,
@@ -80,11 +97,15 @@ class BigQueryExecutor:
         harness_principal: str | None = None,
         sandbox_principal: str | None = None,
         location: str | None = None,
+        allowed_prefix: str = "_sandbox_",
     ) -> list[dict[str, Any]]:
         """Create a dataset family with expiration, partition-retention, and IAM guardrails."""
+        if not _SWEEP_PREFIX.fullmatch(allowed_prefix):
+            raise ValueError(f"unsafe sandbox dataset prefix: {allowed_prefix!r}")
         client = self._ensure_client()
         expiration_ms = int((retain_hours * 3_600_000) if retain_hours else ttl_minutes * 60_000)
         expires_at = int(time.time()) + expiration_ms // 1000
+        label_run_id = _sanitize_bq_label(run_id)
         provisioned = []
         for item in datasets:
             project, dataset_id = self._split_dataset(item)
@@ -92,32 +113,120 @@ class BigQueryExecutor:
             dataset.default_table_expiration_ms = expiration_ms
             # BigQuery otherwise drops historical partitions even when tables are retained.
             dataset.default_partition_expiration_ms = None
-            dataset.labels = {
-                "glovebox_run_id": run_id,
+            glovebox_labels = {
+                "glovebox_run_id": label_run_id,
                 "glovebox_expires_at": str(expires_at),
                 "glovebox_hold": "true" if retain_hours else "false",
             }
             if git_sha:
-                dataset.labels["glovebox_git_sha"] = git_sha
-            if sandbox_principal and dataset_id.startswith("_sandbox_"):
-                dataset.access_entries = [self._access_entry(sandbox_principal)]
-            client.create_dataset(dataset, exists_ok=True)
+                glovebox_labels["glovebox_git_sha"] = git_sha
+            dataset.labels = dict(glovebox_labels)
+            grant_sandbox = bool(sandbox_principal and dataset_id.startswith(allowed_prefix))
+            if grant_sandbox:
+                dataset.access_entries = [self._access_entry(str(sandbox_principal))]
+            created = client.create_dataset(dataset, exists_ok=True)
+
+            target_dataset = None
+            get_dataset = getattr(client, "get_dataset", None)
+            if callable(get_dataset):
+                try:
+                    target_dataset = get_dataset(self._dataset_reference(project, dataset_id))
+                except (AttributeError, TypeError, KeyError):
+                    target_dataset = None
+            if target_dataset is None:
+                target_dataset = created or dataset
+
+            labels = dict(getattr(target_dataset, "labels", None) or {})
+            labels.update(glovebox_labels)
+            target_dataset.labels = labels
+            target_dataset.default_table_expiration_ms = expiration_ms
+            target_dataset.default_partition_expiration_ms = None
+
+            update_fields = [
+                "labels",
+                "default_table_expiration_ms",
+                "default_partition_expiration_ms",
+            ]
+            if grant_sandbox:
+                desired_entry = self._access_entry(str(sandbox_principal))
+                existing_entries = list(getattr(target_dataset, "access_entries", None) or [])
+                if not any(_same_access_entry(entry, desired_entry) for entry in existing_entries):
+                    existing_entries.append(desired_entry)
+                target_dataset.access_entries = existing_entries
+                update_fields.append("access_entries")
+
+            update_dataset = getattr(client, "update_dataset", None)
+            if callable(update_dataset):
+                update_dataset(target_dataset, update_fields)
+
             provisioned.append(
                 {
                     "project": project,
                     "dataset": dataset_id,
-                    "location": getattr(dataset, "location", None),
+                    "location": getattr(target_dataset, "location", None)
+                    or getattr(dataset, "location", None),
                     "default_table_expiration_ms": expiration_ms,
                     "default_partition_expiration_ms": None,
                     "expires_at": expires_at,
                     "hold": bool(retain_hours),
                     "harness_principal": harness_principal,
-                    "sandbox_principal": sandbox_principal
-                    if dataset_id.startswith("_sandbox_")
-                    else None,
+                    "sandbox_principal": sandbox_principal if grant_sandbox else None,
                 }
             )
         return provisioned
+
+    def execute_readonly(
+        self,
+        sql: str,
+        *,
+        run_id: str,
+        max_bytes_billed: int | None = None,
+        timeout_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        """Execute one read-only query with cost labels and return rows plus job metadata."""
+        if not isinstance(sql, str) or not sql.strip():
+            raise ValueError("execute_readonly requires a non-empty SQL string")
+        labels = {"glovebox_run_id": _sanitize_bq_label(run_id)}
+        job_config = self._query_job_config(max_bytes_billed=max_bytes_billed, labels=labels)
+        client = self._ensure_client()
+        job = client.query(sql, job_config=job_config)
+
+        if hasattr(job, "result"):
+            if timeout_seconds is not None:
+                try:
+                    fetched = job.result(timeout=timeout_seconds)
+                except TypeError:
+                    fetched = job.result()
+            else:
+                fetched = job.result()
+        else:
+            fetched = job
+
+        if fetched is None:
+            fetched = []
+        rows = []
+        for row in fetched:
+            items = getattr(row, "items", None)
+            rows.append(dict(items()) if callable(items) else dict(row))
+
+        job_id = _first_value(job, "job_id", "jobId")
+        total_bytes_billed = int(_first_value(job, "total_bytes_billed", "totalBytesBilled") or 0)
+        total_bytes_processed = int(
+            _first_value(job, "total_bytes_processed", "totalBytesProcessed") or 0
+        )
+        self.last_query_metadata = {
+            "job_id": job_id,
+            "total_bytes_billed": total_bytes_billed,
+            "total_bytes_processed": total_bytes_processed,
+            "labels": dict(labels),
+        }
+        return {
+            "rows": rows,
+            "job_id": job_id,
+            "total_bytes_billed": total_bytes_billed,
+            "total_bytes_processed": total_bytes_processed,
+            "labels": dict(labels),
+        }
 
     def hold_family(self, datasets: list[str], *, retain_hours: int) -> list[dict[str, Any]]:
         """Extend a dataset family's retention hold without enabling partition expiration."""
@@ -250,13 +359,14 @@ class BigQueryExecutor:
         if not _REGION.fullmatch(region):
             raise ValueError(f"invalid BigQuery job region: {region!r}")
         client = self._ensure_client()
+        label_run_id = _sanitize_bq_label(run_id)
         sql = f"""
 SELECT job_id, total_bytes_billed, total_bytes_processed, referenced_tables
 FROM `{region}`.INFORMATION_SCHEMA.JOBS
 WHERE EXISTS (
   SELECT 1
   FROM UNNEST(labels) AS label
-  WHERE label.key = 'glovebox_run_id' AND label.value = '{run_id}'
+  WHERE label.key = 'glovebox_run_id' AND label.value = '{label_run_id}'
 )
 """
         query_result = client.query(sql)
@@ -292,6 +402,17 @@ WHERE EXISTS (
             "query_count": query_count,
             "undeclared_namespaces": sorted(undeclared),
         }
+
+    def _query_job_config(
+        self, *, max_bytes_billed: int | None, labels: dict[str, str]
+    ) -> Any:
+        bigquery = self._sdk_bigquery()
+        if bigquery is not None:
+            return bigquery.QueryJobConfig(
+                maximum_bytes_billed=max_bytes_billed,
+                labels=labels,
+            )
+        return SimpleNamespace(maximum_bytes_billed=max_bytes_billed, labels=dict(labels))
 
     def _ensure_client(self) -> Any:
         if self._client is None:
@@ -380,6 +501,7 @@ class BigQueryEngineAdapter(CloudCarveOutAdapter):
     ) -> None:
         super().__init__(profile, run_id=run_id, template_vars=template_vars)
         self.executor = executor
+        self.last_query_metadata: dict[str, Any] = {}
 
     @classmethod
     def from_profile(
@@ -472,6 +594,7 @@ class BigQueryEngineAdapter(CloudCarveOutAdapter):
             sandbox_principal=self.engine_options.get("sandboxPrincipal")
             or self.engine_options.get("sandbox_principal"),
             location=location,
+            allowed_prefix=self.orphan_prefix,
         )
         return EngineState(
             engine=self.engine_name,
@@ -485,6 +608,30 @@ class BigQueryEngineAdapter(CloudCarveOutAdapter):
                 "provisioned": records,
             },
         )
+
+    def execute_readonly(self, sql: str) -> list[dict[str, Any]]:
+        self.validate_readonly_sql(sql)
+        check_namespace_policy(sql, self.namespace_policies)
+        if self.executor is None:
+            self._raise_unbound("execute read-only SQL")
+        self.last_query_metadata = {}
+        limits = self.profile.limits
+        result = self.executor.execute_readonly(
+            sql,
+            run_id=self.run_id,
+            max_bytes_billed=limits.max_bytes_billed if limits else None,
+            timeout_seconds=limits.timeout_seconds if limits else None,
+        )
+        if isinstance(result, dict) and "rows" in result:
+            self.last_query_metadata = {
+                "job_id": result.get("job_id"),
+                "total_bytes_billed": int(result.get("total_bytes_billed") or 0),
+                "total_bytes_processed": int(result.get("total_bytes_processed") or 0),
+                "labels": dict(result.get("labels") or {}),
+            }
+            return list(result["rows"])
+        self.last_query_metadata = dict(getattr(self.executor, "last_query_metadata", None) or {})
+        return list(result)
 
     def teardown(self) -> None:
         if self.executor is None:

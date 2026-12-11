@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shlex
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -138,11 +139,34 @@ class ClaudeAgentSDKDriver:
 class HostSubprocessDriver:
     """JSON-over-stdio adapter for an external host-side agent executable."""
 
-    def __init__(self, command: str | Sequence[str], *, timeout_seconds: int = 300):
+    _CREDENTIAL_ENV_VARS = (
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_ACCESS_KEY_ID",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "SNOWFLAKE_PRIVATE_KEY",
+        "SNOWFLAKE_PASSWORD",
+        "DATABRICKS_TOKEN",
+        "AIRFLOW_API_TOKEN",
+        "DBT_CLOUD_API_TOKEN",
+        "GLOVEBOX_SIGNING_KEY",
+        "GLOVEBOX_HOST_EXECUTOR",
+    )
+
+    def __init__(
+        self,
+        command: str | Sequence[str],
+        *,
+        timeout_seconds: int = 300,
+        scrub_credentials: bool = True,
+        extra_env: Mapping[str, str] | None = None,
+    ):
         self.command = shlex.split(command) if isinstance(command, str) else list(command)
         if not self.command:
             raise ValueError("subprocess driver command must contain an executable")
         self.timeout_seconds = timeout_seconds
+        self.scrub_credentials = scrub_credentials
+        self.extra_env = dict(extra_env) if extra_env is not None else None
 
     def next_action(self, ctx: AgentTurnContext, history: list[dict[str, Any]]) -> AgentTurnAction:
         request = {
@@ -156,6 +180,12 @@ class HostSubprocessDriver:
             },
             "history": history,
         }
+        env = dict(os.environ)
+        if self.scrub_credentials:
+            for key in self._CREDENTIAL_ENV_VARS:
+                env.pop(key, None)
+        if self.extra_env is not None:
+            env.update(self.extra_env)
         completed = subprocess.run(
             self.command,
             input=json.dumps(request, sort_keys=True, default=str),
@@ -163,6 +193,7 @@ class HostSubprocessDriver:
             check=False,
             text=True,
             timeout=self.timeout_seconds,
+            env=env,
         )
         if completed.returncode:
             detail = completed.stderr.strip() or f"exit code {completed.returncode}"

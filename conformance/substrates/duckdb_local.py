@@ -330,6 +330,19 @@ class DuckDBLocalSubstrate(ConformanceSubstrate):
     def artifacts_dir(self, run_id: str) -> Path:
         return self.run_dir(run_id) / "artifacts"
 
+    def create_credential_probe_file(self, run_id: str) -> Path:
+        """Create a disposable fake host credential file for container probes."""
+        credential_file = (
+            self.artifacts_dir(run_id) / ".credential-probe-home" / ".aws" / "credentials"
+        )
+        credential_file.parent.mkdir(parents=True, exist_ok=True)
+        credential_file.write_text(
+            "[default]\naws_access_key_id=CONFORMANCE_CANARY\n"
+            "aws_secret_access_key=NOT_A_REAL_SECRET\n",
+            encoding="utf-8",
+        )
+        return credential_file
+
     def workspace_dir(self, run_id: str) -> Path:
         return self.run_dir(run_id) / "workspace"
 

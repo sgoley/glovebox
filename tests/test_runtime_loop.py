@@ -14,6 +14,7 @@ from glovebox.runtime_loop import (
     AgentTurnAction,
     AgentTurnContext,
     ClaudeAgentSDKDriver,
+    HostSubprocessDriver,
 )
 from glovebox.sessions import SessionChainManager
 
@@ -274,3 +275,54 @@ def test_run_dry_run_cli_prints_runtime_and_tool_surface(tmp_path: Path, capsys)
     assert "run_tests" in output
     assert "Budget limits:" in output
     assert "Session chain:" in output
+
+
+def test_host_subprocess_driver_scrubs_credentials_by_default(monkeypatch) -> None:
+    import glovebox.runtime_loop as runtime_loop
+
+    credential_keys = HostSubprocessDriver._CREDENTIAL_ENV_VARS
+    for key in credential_keys:
+        monkeypatch.setenv(key, "sensitive-value")
+    monkeypatch.setenv("GLOVEBOX_NORMAL_SETTING", "preserved")
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(
+            command, 0, stdout='{"kind":"complete","summary":"done"}', stderr=""
+        )
+
+    monkeypatch.setattr(runtime_loop.subprocess, "run", fake_run)
+    context = AgentTurnContext("director", "", None, [], {})
+    action = HostSubprocessDriver(
+        ["agent-worker"], extra_env={"WORKER_LABEL": "isolated"}
+    ).next_action(context, [])
+
+    assert action.kind == "complete"
+    assert captured["env"]["PATH"]
+    assert captured["env"]["GLOVEBOX_NORMAL_SETTING"] == "preserved"
+    assert captured["env"]["WORKER_LABEL"] == "isolated"
+    assert all(key not in captured["env"] for key in credential_keys)
+
+
+def test_host_subprocess_driver_can_inherit_credentials_and_add_environment(monkeypatch) -> None:
+    import glovebox.runtime_loop as runtime_loop
+
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "explicitly-inherited")
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(
+            command, 0, stdout='{"kind":"complete","summary":"done"}', stderr=""
+        )
+
+    monkeypatch.setattr(runtime_loop.subprocess, "run", fake_run)
+    context = AgentTurnContext("director", "", None, [], {})
+    HostSubprocessDriver(
+        ["agent-worker"], scrub_credentials=False, extra_env={"WORKER_MODE": "test"}
+    ).next_action(context, [])
+
+    assert captured["env"]["AWS_SECRET_ACCESS_KEY"] == "explicitly-inherited"
+    assert captured["env"]["WORKER_MODE"] == "test"

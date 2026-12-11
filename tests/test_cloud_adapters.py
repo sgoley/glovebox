@@ -2,6 +2,7 @@ import copy
 import time
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,6 +23,7 @@ from glovebox.adapters.base import (
     check_namespace_policy,
     resolve_namespace_family,
 )
+from glovebox.adapters.bigquery import sanitize_bq_label
 from glovebox.cli import main
 from glovebox.manifest import Profile
 
@@ -415,6 +417,8 @@ class FakeBigQueryClient:
         self.delete_calls: list[tuple[str, bool]] = []
         self.queries: list[str] = []
         self.query_rows: list[dict[str, Any]] = []
+        self.query_job: Any | None = None
+        self.query_job_configs: list[Any] = []
 
     @staticmethod
     def _key(value: Any) -> tuple[str, str]:
@@ -431,8 +435,10 @@ class FakeBigQueryClient:
 
     def create_dataset(self, dataset: Any, exists_ok: bool = False) -> Any:
         key = self._key(dataset)
-        if key in self.datasets and not exists_ok:
-            raise ValueError(f"dataset exists: {key}")
+        if key in self.datasets:
+            if not exists_ok:
+                raise ValueError(f"dataset exists: {key}")
+            return self.datasets[key]
         stored = copy.deepcopy(dataset)
         stored.created = time.time()
         self.datasets[key] = stored
@@ -462,9 +468,32 @@ class FakeBigQueryClient:
         assert project in (None, self.project)
         return list(self.datasets.values())
 
-    def query(self, sql: str) -> list[dict[str, Any]]:
+    def query(self, sql: str, job_config: Any = None) -> Any:
         self.queries.append(sql)
+        self.query_job_configs.append(job_config)
+        if self.query_job is not None:
+            return self.query_job
         return self.query_rows
+
+
+class FakeQueryJob:
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        job_id: str = "job-1",
+        total_bytes_billed: int = 0,
+        total_bytes_processed: int = 0,
+    ) -> None:
+        self.rows = rows
+        self.job_id = job_id
+        self.total_bytes_billed = total_bytes_billed
+        self.total_bytes_processed = total_bytes_processed
+        self.result_timeouts: list[float | None] = []
+
+    def result(self, timeout: float | None = None) -> list[dict[str, Any]]:
+        self.result_timeouts.append(timeout)
+        return self.rows
 
 
 def executor_family() -> list[str]:
@@ -608,6 +637,230 @@ def test_bound_bigquery_adapter_executes_family_lifecycle() -> None:
 
     adapter.teardown()
     assert client.datasets == {}
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("run-7", "run-7"),
+        ("run_1", "run_1"),
+        ("Run.ID/ABC", "run-id-abc"),
+        ("Run..ID", "run-id"),
+        ("-_Run_-", "run"),
+        ("!!!", "run"),
+        ("A" * 70, "a" * 63),
+    ],
+)
+def test_sanitize_bq_label_normalizes_values(raw: str, expected: str) -> None:
+    assert sanitize_bq_label(raw) == expected
+
+
+def test_bigquery_executor_execute_readonly_labels_limits_rows_and_metadata() -> None:
+    client = FakeBigQueryClient()
+    job = FakeQueryJob(
+        [{"answer": 1}],
+        job_id="job-42",
+        total_bytes_billed=123,
+        total_bytes_processed=456,
+    )
+    client.query_job = job
+    executor = BigQueryExecutor(client, project="test-project")
+
+    result = executor.execute_readonly(
+        "SELECT 1",
+        run_id="Run.ID/ABC",
+        max_bytes_billed=2048,
+        timeout_seconds=12.5,
+    )
+
+    assert result == {
+        "rows": [{"answer": 1}],
+        "job_id": "job-42",
+        "total_bytes_billed": 123,
+        "total_bytes_processed": 456,
+        "labels": {"glovebox_run_id": "run-id-abc"},
+    }
+    assert executor.last_query_metadata == {
+        "job_id": "job-42",
+        "total_bytes_billed": 123,
+        "total_bytes_processed": 456,
+        "labels": {"glovebox_run_id": "run-id-abc"},
+    }
+    config = client.query_job_configs[-1]
+    assert config.maximum_bytes_billed == 2048
+    assert config.labels == {"glovebox_run_id": "run-id-abc"}
+    assert job.result_timeouts == [12.5]
+
+
+def test_bigquery_executor_execute_readonly_falls_back_when_timeout_is_unsupported() -> None:
+    class TimeoutlessJob:
+        job_id = "job-no-timeout"
+        total_bytes_billed = 1
+        total_bytes_processed = 2
+
+        def result(self) -> list[dict[str, Any]]:
+            return [{"answer": 1}]
+
+    client = FakeBigQueryClient()
+    client.query_job = TimeoutlessJob()
+    executor = BigQueryExecutor(client, project="test-project")
+
+    result = executor.execute_readonly("SELECT 1", run_id="run-1", timeout_seconds=1)
+
+    assert result["rows"] == [{"answer": 1}]
+    assert result["job_id"] == "job-no-timeout"
+
+
+def test_bigquery_executor_execute_readonly_rejects_empty_sql() -> None:
+    executor = BigQueryExecutor(FakeBigQueryClient(), project="test-project")
+    with pytest.raises(ValueError, match="non-empty SQL"):
+        executor.execute_readonly("  ", run_id="run-1")
+
+
+def test_bigquery_executor_reconcile_jobs_uses_sanitized_run_label() -> None:
+    client = FakeBigQueryClient()
+    executor = BigQueryExecutor(client, project="test-project")
+
+    executor.reconcile_jobs("RUN-4", allowed_namespaces=set())
+
+    assert "label.value = 'run-4'" in client.queries[-1]
+    assert "RUN-4" not in client.queries[-1]
+
+
+def test_bound_bigquery_adapter_execute_readonly_delegates_limits_and_metadata() -> None:
+    client = FakeBigQueryClient()
+    client.query_job = FakeQueryJob(
+        [{"answer": 1}],
+        job_id="job-99",
+        total_bytes_billed=10,
+        total_bytes_processed=20,
+    )
+    adapter = BigQueryEngineAdapter(
+        cloud_profile("bigquery", engineOptions={"project": "test-project"}),
+        run_id="run-8",
+        executor=BigQueryExecutor(client, project="test-project"),
+    )
+
+    assert adapter.execute_readonly("SELECT 1") == [{"answer": 1}]
+    assert adapter.last_query_metadata == {
+        "job_id": "job-99",
+        "total_bytes_billed": 10,
+        "total_bytes_processed": 20,
+        "labels": {"glovebox_run_id": "run-8"},
+    }
+    config = client.query_job_configs[-1]
+    assert config.maximum_bytes_billed == 1024
+    assert config.labels == {"glovebox_run_id": "run-8"}
+    assert client.query_job.result_timeouts == [300]
+
+
+def test_bound_bigquery_adapter_rejects_unsafe_sql_before_executor_call() -> None:
+    client = FakeBigQueryClient()
+    client.query_job = FakeQueryJob([])
+    adapter = BigQueryEngineAdapter(
+        cloud_profile(
+            "bigquery",
+            engineOptions={"project": "test-project"},
+            namespacePolicies={
+                "raw": {"blockAdHocQueries": True, "requiredPredicates": ["_FILE_NAME"]}
+            },
+        ),
+        run_id="run-8",
+        executor=BigQueryExecutor(client, project="test-project"),
+    )
+
+    with pytest.raises(ValueError, match="execute_readonly"):
+        adapter.execute_readonly("DROP TABLE events")
+    with pytest.raises(PermissionError, match="_FILE_NAME"):
+        adapter.execute_readonly("SELECT * FROM raw.events")
+    assert client.queries == []
+
+
+@pytest.mark.parametrize(
+    ("prefix", "dataset_id"),
+    [("sandbox_ci_", "sandbox_ci_r1"), ("_ci_", "_ci_r1")],
+)
+def test_bigquery_executor_provision_family_custom_prefix_grants_only_matches(
+    prefix: str, dataset_id: str
+) -> None:
+    client = FakeBigQueryClient()
+    executor = BigQueryExecutor(client, project="test-project")
+
+    records = executor.provision_family(
+        [dataset_id, "shared_scratch"],
+        ttl_minutes=60,
+        run_id="run-1",
+        sandbox_principal="serviceAccount:sandbox@example.com",
+        allowed_prefix=prefix,
+    )
+
+    matching = client.datasets[("test-project", dataset_id)]
+    assert len(matching.access_entries) == 1
+    assert matching.access_entries[0].entity_id == "sandbox@example.com"
+    assert client.datasets[("test-project", "shared_scratch")].access_entries == []
+    assert records[0]["sandbox_principal"] == "serviceAccount:sandbox@example.com"
+    assert records[1]["sandbox_principal"] is None
+
+
+@pytest.mark.parametrize("prefix", ["prod_", "", "analytics_"])
+def test_bigquery_executor_provision_family_rejects_unsafe_prefixes(prefix: str) -> None:
+    executor = BigQueryExecutor(FakeBigQueryClient(), project="test-project")
+    with pytest.raises(ValueError, match="unsafe sandbox dataset prefix"):
+        executor.provision_family(
+            ["_sandbox_r1"], ttl_minutes=60, run_id="run-1", allowed_prefix=prefix
+        )
+
+
+def test_bigquery_executor_provision_family_idempotently_updates_existing_dataset() -> None:
+    client = FakeBigQueryClient()
+    owner_entry = SimpleNamespace(
+        role="roles/bigquery.dataOwner",
+        entity_type="userByEmail",
+        entity_id="owner@example.com",
+    )
+    existing = SimpleNamespace(
+        project="test-project",
+        dataset_id="_sandbox_r5",
+        reference=SimpleNamespace(project="test-project", dataset_id="_sandbox_r5"),
+        location="US",
+        labels={"existing_label": "kept", "glovebox_run_id": "stale"},
+        default_table_expiration_ms=123,
+        default_partition_expiration_ms=456,
+        access_entries=[owner_entry],
+    )
+    client.datasets[("test-project", "_sandbox_r5")] = existing
+    executor = BigQueryExecutor(client, project="test-project")
+
+    for _ in range(2):
+        executor.provision_family(
+            ["_sandbox_r5"],
+            ttl_minutes=60,
+            git_sha="abc12345",
+            run_id="RUN.ID/5",
+            sandbox_principal="serviceAccount:sandbox@example.com",
+            location="US",
+        )
+
+    assert client.update_calls
+    updated_name, fields = client.update_calls[-1]
+    assert updated_name == "_sandbox_r5"
+    assert fields == [
+        "labels",
+        "default_table_expiration_ms",
+        "default_partition_expiration_ms",
+        "access_entries",
+    ]
+    dataset = client.datasets[("test-project", "_sandbox_r5")]
+    assert dataset.default_table_expiration_ms == 3_600_000
+    assert dataset.default_partition_expiration_ms is None
+    assert dataset.labels["existing_label"] == "kept"
+    assert dataset.labels["glovebox_run_id"] == "run-id-5"
+    assert dataset.labels["glovebox_git_sha"] == "abc12345"
+    access = [
+        (entry.role, entry.entity_type, entry.entity_id) for entry in dataset.access_entries
+    ]
+    assert access.count(("roles/bigquery.dataEditor", "userByEmail", "sandbox@example.com")) == 1
+    assert ("roles/bigquery.dataOwner", "userByEmail", "owner@example.com") in access
 
 
 def test_snowflake_time_travel_clause_validation() -> None:

@@ -4,6 +4,8 @@ FROM ghcr.io/astral-sh/uv:latest AS uv
 
 FROM python:3.12-slim AS core
 
+ENV GLOVEBOX_IN_SANDBOX=1
+
 ARG OCI_IMAGE_SOURCE=""
 LABEL org.opencontainers.image.title="Glovebox" \
       org.opencontainers.image.description="Open, composable sandbox runtime for data engineering workloads and coding agents" \

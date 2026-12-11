@@ -1,5 +1,6 @@
 """Concrete engine adapter implementations and primary-engine factory."""
 
+import os
 from pathlib import Path
 
 from glovebox.adapters.base import AdapterNotBoundError, CloudCarveOutAdapter
@@ -23,8 +24,15 @@ def get_engine_adapter(
     profile: Profile,
     state_dir: Path | None = None,
     run_id: str | None = None,
+    *,
+    bind_host_executor: bool = False,
 ) -> EngineAdapter:
     """Resolve the default adapter for a profile's primary engine."""
+    if bind_host_executor and is_sandbox_container():
+        raise PermissionError(
+            "Refusing --host-executor / bind_host_executor inside a Glovebox sandbox "
+            "container; host credentials must stay outside the sandbox."
+        )
     if profile.engine == "duckdb":
         if profile.mode != "hermetic":
             raise ValueError("duckdb profiles must use mode 'hermetic'")
@@ -33,7 +41,19 @@ def get_engine_adapter(
     adapter_type = _CLOUD_ADAPTERS.get(profile.engine)
     if adapter_type is None:
         raise KeyError(f"Unsupported primary engine adapter: {profile.engine}")
+    if profile.engine == "bigquery" and bind_host_executor:
+        executor = BigQueryExecutor(
+            project=profile.engine_options.get("project"),
+            location=profile.engine_options.get("location"),
+        )
+        return BigQueryEngineAdapter(profile, run_id=run_id, executor=executor)
     return adapter_type(profile, run_id=run_id)
+
+
+def is_sandbox_container() -> bool:
+    """Return whether this process is running inside an official sandbox container."""
+    marker = os.environ.get("GLOVEBOX_IN_SANDBOX", "").strip().lower()
+    return marker in {"1", "true", "yes"} or Path("/etc/glovebox/duckdb_init.sql").exists()
 
 
 __all__ = [
@@ -46,4 +66,5 @@ __all__ = [
     "DuckDBEngineAdapter",
     "SnowflakeEngineAdapter",
     "get_engine_adapter",
+    "is_sandbox_container",
 ]

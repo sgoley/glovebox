@@ -1,6 +1,6 @@
 # Quickstart
 
-This walkthrough uses the checked-in examples and the local `uv` environment. Glovebox requires Python 3.12 or newer. At this stage, `validate`, `info`, `plan`, `prompt`, `selftest`, and local DuckDB `up`/`reset`/`down` are useful executable surfaces. `seed` and `verify` are declared lifecycle hooks whose CLI handlers currently report that execution is not implemented.
+This walkthrough uses the checked-in examples and the local `uv` environment. Glovebox requires Python 3.12 or newer. The CLI includes manifest inspection, planning, the agent loop, governed MCP tools, verification, startup self-tests, and the local DuckDB lifecycle. Cloud execution depends on an explicitly configured host adapter and its trusted host credentials.
 
 ## Install and inspect a manifest
 
@@ -17,10 +17,10 @@ To validate the image's security assumptions in the current environment:
 
 ```bash
 uv run glovebox selftest
-uv run glovebox selftest --require-non-root --require-ro-fixtures --json
+uv run glovebox selftest --require-non-root --require-ro-fixtures --require-clean-home --json
 ```
 
-The second form is intended for the hardened container, where the entrypoint supplies a non-root UID and read-only `/fixtures`. Locally, the default self-test checks DuckDB's four lock settings and rejects a list of known credential environment variables.
+The second form is intended for a hardened container, where the entrypoint supplies a non-root UID and read-only `/fixtures`. Locally, the default self-test checks DuckDB's four lock settings and rejects known credential environment variables. The clean-home file check is opt-in on a developer host and automatic in a Glovebox sandbox container.
 
 ## Resolve a role prompt
 
@@ -44,7 +44,7 @@ uv run glovebox reset examples/minimal-duckdb/glovebox.yaml --profile local
 uv run glovebox down examples/minimal-duckdb/glovebox.yaml --profile local
 ```
 
-The default state path is `.glovebox/state`; override it with `--state-dir`. `reset` restores the immutable local baseline. `down` removes adapter-owned local state. On this CLI surface, `seed` and `verify` are placeholders: they print an explicit not-implemented message and return success, so do not treat that output as evidence that a gate ran.
+The default state path is `.glovebox/state`; override it with `--state-dir`. `reset` restores the immutable local baseline. `down` removes adapter-owned local state. The `seed` lifecycle hook remains unimplemented. The top-level `glovebox verify` command runs configured verification gates and writes receipts and a bundle under the artifacts directory.
 
 ## Image targets
 
@@ -87,6 +87,39 @@ All targets share the same standard mount contract:
 | `/artifacts` | Audits, receipts, plans, diffs, and spills | Write/append |
 
 The image contract also standardizes `GLOVEBOX_WORKSPACE`, `GLOVEBOX_FIXTURES`, `GLOVEBOX_STATE`, `GLOVEBOX_ARTIFACTS`, `GLOVEBOX_TIMEZONE`, and optional `GLOVEBOX_AS_OF` environment variables.
+
+## Connect an MCP agent (Claude Code, Pi, or custom host)
+
+Run the trusted broker on the host, where any required credentials remain available, and give the agent only the governed MCP tools allowed by the manifest. An MCP client running on the host can launch the stdio server directly:
+
+```bash
+glovebox mcp glovebox.yaml --transport stdio
+```
+
+For an agent inside a container, run `glovebox mcp` on the trusted host with `--transport uds --socket /path/to/glovebox-mcp.sock` and expose only that socket to the agent. The socket grants the configured tool surface; it does not require mounting host credential files into the container. Claude Code, Pi, or another MCP-capable client can use the stdio process or an MCP client bridge for the Unix domain socket transport.
+
+## Container hardening checklist
+
+This example runs the container with no network, read-only project inputs, separate writable state and artifacts, a named container-local agent home, and Glovebox's required identity and home checks:
+
+```bash
+docker volume create glovebox-agent-home
+mkdir -p .glovebox/state .glovebox/artifacts
+docker run --rm \
+  --network none \
+  --read-only \
+  --tmpfs /tmp \
+  --user 10001:10001 \
+  -v "$PWD:/workspace:ro" \
+  -v "$PWD/fixtures:/fixtures:ro" \
+  -v "$PWD/.glovebox/state:/state:rw" \
+  -v "$PWD/.glovebox/artifacts:/artifacts:rw" \
+  -v glovebox-agent-home:/home/glovebox/.pi/agent:rw \
+  glovebox:core \
+  glovebox selftest --require-non-root --require-clean-home
+```
+
+The entrypoint runs the same checks before normal workloads. Do not bind mount host `~/.claude`, `~/.codex`, `~/.pi/agent`, `~/.aws`, or `~/.config/gcloud`; do not pass provider keys through `-e`; and do not run an interactive `/login` inside the sandbox. Keep credentials on the trusted host and let the MCP broker or a policy-controlled proxy provide only the operations and network paths the agent needs. For work that must not write through to the host checkout, copy files into `/workspace` and export the reviewed `change.patch` from `/artifacts`.
 
 ## Instantiate downstream with `extends` and `FROM`
 

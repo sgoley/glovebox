@@ -1,6 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import yaml
 
 from glovebox.cli import main
@@ -41,6 +42,20 @@ def manifest_data() -> dict:
 def write_manifest(path: Path, data: dict | None = None) -> Path:
     path.write_text(yaml.safe_dump(data or manifest_data(), sort_keys=False), encoding="utf-8")
     return path
+
+
+def bigquery_manifest_data() -> dict:
+    data = manifest_data()
+    data["profiles"]["local"] = {
+        "engine": "bigquery",
+        "mode": "clone",
+        "network": "none",
+        "auth": "host-broker",
+        "targetNamespace": "sandbox_cli",
+        "ttlMinutes": 30,
+        "engineOptions": {"project": "test-project", "location": "US"},
+    }
+    return data
 
 
 def test_validate_success(tmp_path: Path, capsys) -> None:
@@ -188,6 +203,7 @@ def test_selftest_passes_and_json_reports_checks(monkeypatch, capsys) -> None:
         "DATABRICKS_TOKEN",
         "AIRFLOW_API_TOKEN",
         "DBT_CLOUD_API_TOKEN",
+        "GLOVEBOX_SIGNING_KEY",
     ):
         monkeypatch.delenv(key, raising=False)
     assert main(["selftest", "--json"]) == 0
@@ -200,6 +216,48 @@ def test_selftest_fails_closed_on_forbidden_environment_key(monkeypatch, capsys)
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "present")
     assert main(["selftest"]) == 1
     assert "FAIL credential_environment" in capsys.readouterr().out
+
+
+def test_selftest_checks_home_credentials_only_when_required(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    home = tmp_path / "home"
+    credential_file = home / ".aws" / "credentials"
+    credential_file.parent.mkdir(parents=True)
+    credential_file.write_text("fake credentials", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("GLOVEBOX_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("GLOVEBOX_SELFTEST_CLEAN_HOME", raising=False)
+    import glovebox.cli as cli
+
+    monkeypatch.setattr(cli, "is_sandbox_container", lambda: False)
+
+    assert main(["selftest", "--json"]) == 0
+    local_result = __import__("json").loads(capsys.readouterr().out)
+    assert "credential_files" not in local_result["checks"]
+
+    assert main(["selftest", "--require-clean-home", "--json"]) == 1
+    required_result = __import__("json").loads(capsys.readouterr().out)
+    assert required_result["checks"]["credential_files"] is False
+
+
+def test_selftest_clean_home_environment_and_sandbox_switches(
+    monkeypatch, tmp_path: Path, capsys
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GLOVEBOX_SELFTEST_CLEAN_HOME", "1")
+    monkeypatch.delenv("GLOVEBOX_IN_SANDBOX", raising=False)
+
+    import glovebox.cli as cli
+
+    assert main(["selftest", "--json"]) == 0
+    assert "credential_files" in __import__("json").loads(capsys.readouterr().out)["checks"]
+    monkeypatch.delenv("GLOVEBOX_SELFTEST_CLEAN_HOME")
+    monkeypatch.setattr(cli, "is_sandbox_container", lambda: True)
+    assert main(["selftest", "--json"]) == 0
+    assert "credential_files" in __import__("json").loads(capsys.readouterr().out)["checks"]
 
 
 def test_verify_markdown_writes_bundle_and_receipts(tmp_path: Path, capsys) -> None:
@@ -352,3 +410,111 @@ def test_snapshot_pull_uses_configured_local_dbt_artifacts(tmp_path: Path, capsy
     assert (output_dir / "dbt-state" / "manifest.json").read_text(
         encoding="utf-8"
     ) == '{"nodes": {}}'
+
+
+def test_cli_host_executor_opt_in_binds_only_when_requested(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import glovebox.adapters as adapters
+    import glovebox.cli as cli
+
+    calls = []
+
+    class FakeExecutor:
+        def __init__(self, *, project=None, location=None):
+            calls.append(("construct", project, location))
+
+        def provision_family(self, datasets, **kwargs):
+            calls.append(("provision", datasets, kwargs))
+            return []
+
+        def teardown_family(self, datasets, **kwargs):
+            calls.append(("teardown", datasets, kwargs))
+            return []
+
+        def hold_family(self, datasets, **kwargs):
+            calls.append(("hold", datasets, kwargs))
+            return []
+
+        def sweep_orphans(self, prefix, max_age, **kwargs):
+            calls.append(("sweep", prefix, max_age, kwargs))
+            return {"deleted": []}
+
+    class DummyMcpServer:
+        instances = []
+
+        def __init__(self, broker, role=None):
+            self.broker = broker
+            self.role = role
+            self.instances.append(self)
+
+        def serve_stdio(self):
+            return None
+
+        def serve_uds(self, _path):
+            return None
+
+    monkeypatch.setattr(adapters, "BigQueryExecutor", FakeExecutor)
+    monkeypatch.setattr(cli, "GloveboxMcpServer", DummyMcpServer)
+    monkeypatch.delenv("GLOVEBOX_HOST_EXECUTOR", raising=False)
+    monkeypatch.delenv("GLOVEBOX_IN_SANDBOX", raising=False)
+    manifest = write_manifest(tmp_path / "bigquery.yaml", bigquery_manifest_data())
+
+    # The default remains unbound and does not construct an executor.
+    assert main(["up", str(manifest)]) == 1
+    assert calls == []
+    assert "cannot provision" in capsys.readouterr().err
+
+    assert main(["up", str(manifest), "--host-executor"]) == 0
+    assert main(["down", str(manifest), "--host-executor"]) == 0
+    assert (
+        main(
+            [
+                "hold",
+                str(manifest),
+                "--profile",
+                "local",
+                "--run-id",
+                "review-1",
+                "--retain-hours",
+                "12",
+                "--host-executor",
+            ]
+        )
+        == 0
+    )
+    assert main(["sweep", str(manifest), "--profile", "local", "--execute", "--host-executor"]) == 0
+    monkeypatch.setenv("GLOVEBOX_HOST_EXECUTOR", " yes ")
+    assert main(["mcp", str(manifest), "--transport", "uds"]) == 0
+    assert DummyMcpServer.instances[-1].broker.engine_adapter.executor is not None
+    monkeypatch.delenv("GLOVEBOX_HOST_EXECUTOR")
+    assert main(["run", str(manifest), "--goal", "inspect", "--dry-run", "--host-executor"]) == 0
+    assert calls[0] == ("construct", "test-project", "US")
+    assert {item[0] for item in calls} >= {"provision", "teardown", "hold", "sweep"}
+
+
+@pytest.mark.parametrize(
+    ("command", "arguments"),
+    [
+        ("up", []),
+        ("down", []),
+        ("hold", ["--profile", "local", "--run-id", "review-1", "--retain-hours", "12"]),
+        ("sweep", ["--profile", "local"]),
+        ("mcp", []),
+        ("run", ["--goal", "inspect", "--dry-run"]),
+    ],
+)
+@pytest.mark.parametrize("opt_in", ["flag", "environment"])
+def test_cli_host_executor_refuses_sandbox_container(
+    tmp_path: Path, monkeypatch, capsys, command: str, arguments: list[str], opt_in: str
+) -> None:
+    manifest = write_manifest(tmp_path / "bigquery.yaml", bigquery_manifest_data())
+    monkeypatch.setenv("GLOVEBOX_IN_SANDBOX", "1")
+    monkeypatch.delenv("GLOVEBOX_HOST_EXECUTOR", raising=False)
+    invocation = [command, str(manifest), *arguments]
+    if opt_in == "flag":
+        invocation.append("--host-executor")
+    else:
+        monkeypatch.setenv("GLOVEBOX_HOST_EXECUTOR", "true")
+    assert main(invocation) == 1
+    assert "Refusing --host-executor" in capsys.readouterr().err

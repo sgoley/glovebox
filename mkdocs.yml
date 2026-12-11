@@ -4,10 +4,17 @@ site_url: https://scottgoley.com/glovebox/docs/
 repo_url: https://github.com/sgoley/glovebox
 repo_name: sgoley/glovebox
 
+hooks:
+  - scripts/docs_hooks.py
+
 theme:
   name: material
+  custom_dir: docs/overrides
   logo: assets/banner.svg
   favicon: assets/banner.svg
+  font:
+    text: Inter
+    code: JetBrains Mono
   palette:
     - scheme: slate
       primary: cyan
@@ -25,14 +32,24 @@ theme:
     - navigation.tabs
     - navigation.sections
     - navigation.instant
+    - navigation.path
+    - navigation.footer
     - navigation.top
     - search.suggest
     - search.highlight
     - content.code.copy
+    - content.code.annotate
     - content.tabs.link
+
+extra_css:
+  - stylesheets/extra.css
+
+extra_javascript:
+  - javascripts/page-actions.js
 
 markdown_extensions:
   - admonition
+  - md_in_html
   - pymdownx.details
   - pymdownx.superfences:
       custom_fences:
@@ -62,6 +79,7 @@ nav:
       - Snowflake SPCS: deployments/snowflake-spcs.md
       - AWS S3 & Iceberg: deployments/aws-s3-iceberg.md
       - Google BigQuery: deployments/bigquery.md
+      - Release gating: deployments/release-gating.md
       - Databricks: deployments/databricks.md
   - Reference:
       - Manifest: reference/manifest.md

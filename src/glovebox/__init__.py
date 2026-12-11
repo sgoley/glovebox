@@ -24,6 +24,7 @@ from glovebox.collectors import (
     DbtArtifactsSnapshotCollector,
     get_snapshot_collector,
 )
+from glovebox.dbt_handler import DbtHostHandler
 from glovebox.envelope import DataEnvelope, OutputSpiller
 from glovebox.graphs import (
     AssetGraph,
@@ -135,6 +136,7 @@ __all__ = [
     "ChangeBundle",
     "CoverageLedger",
     "DagsterSnapshotCollector",
+    "DbtHostHandler",
     "DbtArtifactsSnapshotCollector",
     "DataEnvelope",
     "ExecutionReceipt",

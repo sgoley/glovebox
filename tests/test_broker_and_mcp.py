@@ -197,6 +197,50 @@ def test_cumulative_query_and_byte_limits_are_checked_before_dispatch(tmp_path: 
     assert broker.query_count == 2
 
 
+def test_query_metadata_updates_actual_cost_budget(tmp_path: Path) -> None:
+    class CostAdapter(FakeAdapter):
+        def execute_readonly(self, sql: str):
+            self.queries.append(sql)
+            return {
+                "rows": [{"value": 1}],
+                "job_id": "job-1",
+                "total_bytes_billed": 42,
+                "total_bytes_processed": 64,
+            }
+
+    adapter = CostAdapter()
+    manifest = GloveboxManifest.model_validate(manifest_data(limits={"maxTotalBytesBilled": 100}))
+    broker = HostBroker(
+        manifest,
+        workspace_dir=tmp_path / "workspace",
+        fixtures_dir=tmp_path / "fixtures",
+        artifacts_dir=tmp_path / "artifacts",
+        engine_adapter=adapter,
+    )
+    sql = "SELECT event_date FROM external.events WHERE event_date = '2026-01-01'"
+    result = broker.call_tool("bounded_readonly_query", {"sql": sql}, bytes_estimate=0)
+    assert result["metadata"] == {
+        "job_id": "job-1",
+        "total_bytes_billed": 42,
+        "total_bytes_processed": 64,
+    }
+    assert broker.total_bytes_billed == 42
+
+    limited_manifest = GloveboxManifest.model_validate(
+        manifest_data(limits={"maxTotalBytesBilled": 20})
+    )
+    limited = HostBroker(
+        limited_manifest,
+        workspace_dir=tmp_path / "limited-workspace",
+        fixtures_dir=tmp_path / "fixtures",
+        artifacts_dir=tmp_path / "limited-artifacts",
+        engine_adapter=CostAdapter(),
+    )
+    with pytest.raises(BrokerBudgetError, match="actual bytes billed"):
+        limited.call_tool("bounded_readonly_query", {"sql": sql}, bytes_estimate=0)
+    assert limited.total_bytes_billed == 42
+
+
 def test_fail_loop_error_is_returned_as_mcp_tool_error(tmp_path: Path) -> None:
     def fail(_arguments):
         raise ValueError("repeated fixture failure")
@@ -225,3 +269,71 @@ def test_verification_tool_writes_signed_receipt(tmp_path: Path) -> None:
     receipt_payload = json.loads(broker.receipt_paths[0].read_text(encoding="utf-8"))
     assert receipt_payload["gate_type"] == "run_tests"
     assert receipt_payload["signature_alg"] == "hmac-sha256"
+
+
+def test_broker_with_bound_bigquery_adapter_enforces_cumulative_billed_bytes(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from glovebox.adapters import BigQueryEngineAdapter, BigQueryExecutor
+
+    class FakeBQClient:
+        project = "example-dev"
+
+        def __init__(self) -> None:
+            self.configs: list[object] = []
+
+        def query(self, _sql: str, job_config=None):
+            self.configs.append(job_config)
+            return SimpleNamespace(
+                job_id=f"bq-job-{len(self.configs)}",
+                total_bytes_billed=60,
+                total_bytes_processed=90,
+                result=lambda timeout=None: [{"value": len(self.configs)}],
+            )
+
+    data = manifest_data()
+    data["defaultProfile"] = "bq"
+    data["profiles"]["bq"] = {
+        "engine": "bigquery",
+        "mode": "hybrid",
+        "targetNamespace": "_sandbox_${RUN_ID}",
+        "ttlMinutes": 60,
+        "auth": "host-broker",
+        "limits": {
+            "maxBytesBilled": 100,
+            "maxTotalBytesBilled": 100,
+            "timeoutSeconds": 30,
+        },
+        "engineOptions": {"project": "example-dev", "location": "US"},
+    }
+    manifest = GloveboxManifest.model_validate(data)
+    fake_client = FakeBQClient()
+    executor = BigQueryExecutor(fake_client, project="example-dev", location="US")
+    adapter = BigQueryEngineAdapter(
+        manifest.profiles["bq"], run_id="PR-42_Check", executor=executor
+    )
+    broker = HostBroker(
+        manifest,
+        profile_name="bq",
+        workspace_dir=tmp_path / "workspace",
+        fixtures_dir=tmp_path / "fixtures",
+        artifacts_dir=tmp_path / "artifacts",
+        run_id="PR-42_Check",
+        engine_adapter=adapter,
+    )
+
+    first = broker.call_tool("bounded_readonly_query", {"sql": "SELECT 1"})
+    assert first["success"] is True
+    assert first["output"] == {"rows": [{"value": 1}], "row_count": 1}
+    assert first["metadata"]["job_id"] == "bq-job-1"
+    assert first["metadata"]["total_bytes_billed"] == 60
+    assert first["metadata"]["total_bytes_processed"] == 90
+    assert fake_client.configs[0].maximum_bytes_billed == 100
+    assert fake_client.configs[0].labels == {"glovebox_run_id": "pr-42_check"}
+    assert broker.total_bytes_billed == 60
+
+    with pytest.raises(BrokerBudgetError, match="actual bytes billed"):
+        broker.call_tool("bounded_readonly_query", {"sql": "SELECT 2"})
+    assert broker.total_bytes_billed == 120

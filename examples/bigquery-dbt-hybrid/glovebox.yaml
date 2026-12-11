@@ -1,0 +1,275 @@
+specVersion: v1alpha1
+name: bigquery-dbt-hybrid
+description: Reference BigQuery + dbt hybrid sandbox for slim deferral, governed tools, and release-gate evidence.
+
+runtime:
+  base: ghcr.io/sgoley/glovebox:dbt-bigquery
+  features:
+    - dbt-core
+    - dbt-bigquery
+    - sqlfluff
+    - orchestrator-shim/airflow
+  mounts:
+    workspace: /workspace
+    fixtures: /fixtures
+    state: /state
+    artifacts: /artifacts
+  agentSlot:
+    enabled: true
+    readOnlyPaths:
+      - /fixtures
+    writablePaths:
+      - /workspace
+      - /state
+      - /artifacts
+
+transform:
+  engine: dbt
+  projectDir: /workspace
+  stateSnapshotId: dbt-prod-manifest
+  defer: true
+  favorState: true
+  selection: state:modified+
+  excludeTags:
+    - heavy_backfill
+  keepModifiedExcludedTags: true
+
+upstreamSnapshots:
+  - id: airflow-recent-runs
+    source: airflow-runs
+    mountPath: /fixtures/snapshots/airflow
+    readOnly: true
+    lookbackHours: 48
+    maxItems: 100
+    redactFields:
+      - conf.api_key
+      - conf.token
+    config:
+      baseUrl: https://airflow.example.internal
+      apiVersion: v2
+  - id: dbt-prod-manifest
+    source: dbt-artifacts
+    mountPath: /fixtures/snapshots/dbt
+    readOnly: true
+    artifacts:
+      - manifest.json
+      - run_results.json
+      - catalog.json
+
+toolPolicy:
+  mode: governed-tools-only
+  allowRawSql: false
+  allowLiveUpstreamApis: false
+  untrustedBoundary: true
+  requireReceiptsForCompletion: true
+  receiptsDir: /artifacts/receipts
+  auditLogPath: /artifacts/tool-audit.jsonl
+  harnessOwnedActions:
+    - provision_carve_out
+    - pull_upstream_snapshots
+    - apply_guardrails
+    - teardown_carve_out
+    - sweep_orphans
+  allowedAgentTools:
+    - inspect_upstream_snapshot
+    - run_transform
+    - run_tests
+    - diff_schema
+    - diff_data
+    - preview_sample
+    - lint_sql
+    - checkpoint_save
+    - checkpoint_restore
+    - bounded_readonly_query
+
+agents:
+  topology: dual-layer
+  budgets:
+    taskMaxTokens: 500000
+    taskMaxTurns: 60
+    intentMaxTokens: 80000
+    intentMaxTurns: 15
+    wrapUpReserveTokens: 40000
+    wrapUpReserveTurns: 5
+  projection:
+    lineageDepth: 2
+    maxFacts: 12
+    maxSnapshots: 8
+  director:
+    model: frontier-director
+    fallbackModels:
+      - balanced-director
+    provider: host-default
+    operations:
+      - plan
+      - read
+      - review
+      - delegate
+    allowedTools:
+      - inspect_upstream_snapshot
+      - run_transform
+      - run_tests
+      - diff_schema
+      - diff_data
+      - preview_sample
+      - lint_sql
+      - checkpoint_save
+      - checkpoint_restore
+      - bounded_readonly_query
+    writablePaths: []
+    maxConcurrentWorkers: 3
+    maxDelegationDepth: 1
+    prompt:
+      base: builtin://director
+      mode: append
+      inline: |
+        Use the local hermetic profile for fast iteration. Escalate to warehouse-sandbox only for BigQuery dialect, cost, external-table, or hybrid-state fidelity. Treat release checks, lockfile integrity, and bytes-billed deltas as hard release evidence.
+      variables:
+        sandbox_name: bigquery-dbt-hybrid
+        profile_name: warehouse-sandbox
+        worker_roster: "retriever: retrieve/read; writer: read/write; verifier: read/verify"
+  workers:
+    retriever:
+      model: fast-worker
+      fallbackModels:
+        - compact-worker
+      provider: host-default
+      description: Read-only retrieval specialist for cached Airflow runs, dbt artifacts, schemas, lineage, and bounded samples.
+      operations:
+        - retrieve
+        - read
+      allowedTools:
+        - inspect_upstream_snapshot
+        - preview_sample
+        - bounded_readonly_query
+      writablePaths: []
+      prompt:
+        base: builtin://worker-retriever
+        mode: append
+        inline: |
+          Use only mounted snapshots and governed read-only tools. Return cited facts, explicit inferences, cost-relevant evidence, and evidence gaps; never request live upstream credentials.
+    writer:
+      model: code-worker
+      fallbackModels:
+        - general-worker
+      provider: host-default
+      description: Scoped implementation worker for deterministic dbt pipeline changes in the workspace.
+      operations:
+        - read
+        - write
+      allowedTools:
+        - lint_sql
+        - run_transform
+        - run_tests
+        - preview_sample
+      writablePaths:
+        - /workspace
+      prompt:
+        base: builtin://worker-writer
+        mode: append
+        inline: |
+          Implement only assigned files under /workspace. Preserve slim-deferral correctness and idempotent reruns, then produce the narrowest lint, transform, and test evidence available before handback.
+    verifier:
+      model: fast-worker
+      fallbackModels:
+        - compact-worker
+      provider: host-default
+      description: Independent read-only quality gate for release checks, schema contracts, data diffs, receipts, and cost evidence.
+      operations:
+        - read
+        - verify
+      allowedTools:
+        - run_tests
+        - diff_schema
+        - diff_data
+        - preview_sample
+        - bounded_readonly_query
+      writablePaths: []
+      prompt:
+        base: builtin://worker-verifier
+        mode: append
+        inline: |
+          Independently verify claimed acceptance criteria. Report exact pass/fail evidence, missing receipts, schema or data regressions, cost regressions, and never convert inconclusive evidence into a pass.
+
+defaultProfile: warehouse-sandbox
+profiles:
+  local:
+    engine: duckdb
+    mode: hermetic
+    dialectShim: bigquery
+    targetNamespace: main
+    network: none
+    auth: none
+    limits:
+      memoryMb: 2048
+      threads: 4
+      timeoutSeconds: 600
+    engineOptions:
+      initializationSql: /etc/glovebox/duckdb_init.sql
+      databasePath: /state/bigquery-dbt-hybrid.duckdb
+  warehouse-sandbox:
+    engine: bigquery
+    mode: hybrid
+    targetNamespace: "_sandbox_${RUN_ID}"
+    namespaceSuffixes:
+      - _staging
+      - _intermediate
+      - _marts
+    readOnlyNamespaces:
+      - analytics_raw
+      - analytics_marts
+      - external_events
+    namespacePolicies:
+      external_events:
+        externalTable: true
+        blockAdHocQueries: true
+        requiredPredicates:
+          - event_date
+    ttlMinutes: 240
+    retainHours: 48
+    orphanSweep:
+      enabled: true
+      namespacePrefix: "_sandbox_"
+      maxAgeMinutes: 240
+    network: none
+    auth: host-broker
+    limits:
+      timeoutSeconds: 1800
+      maxBytesBilled: 10737418240
+      maxTotalBytesBilled: 53687091200
+      maxQueries: 250
+    engineOptions:
+      project: example-analytics-dev
+      location: US
+
+lockCheck:
+  enabled: true
+  mode: strict
+  baseRef: main
+  files:
+    - package-lock.yml
+
+verify:
+  - name: dbt-dry-run
+    type: dbt-dry-run
+    against: warehouse-sandbox
+    config:
+      compiled_sql_dir: /workspace/target/compiled
+  - name: release-checks-dbt-test
+    type: dbt-test
+    against: warehouse-sandbox
+    selector: tag:release_checks
+    severityPolicy:
+      failOnWarn: false
+  - name: cost-gate
+    type: cost-gate
+    against: warehouse-sandbox
+    maxBytesDeltaPct: 10
+  - name: lockfile-guard
+    type: lock-check
+  - name: sqlfluff
+    type: sqlfluff
+    config:
+      dialect: bigquery
+      paths:
+        - /workspace/models

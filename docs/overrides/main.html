@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block extrahead %}
+  {{ super() }}
+  {% if page and page.meta and page.meta.glovebox_md_url %}
+  <link rel="alternate" type="text/markdown" href="{{ page.meta.glovebox_md_url | e }}" title="{{ page.title | e }} (Markdown)">
+  <link rel="alternate" type="text/plain" href="{{ page.meta.glovebox_llms_url | e }}" title="Glovebox llms.txt">
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+  {% if page and page.meta and page.meta.glovebox_md_url %}
+  <div class="gbx-page-actions"
+       data-md-url="{{ page.meta.glovebox_md_url | e }}"
+       data-canonical-md-url="{{ page.meta.glovebox_canonical_md_url | e }}"
+       data-canonical-url="{{ page.meta.glovebox_canonical_url | e }}"
+       data-source-path="{{ page.meta.glovebox_source_path | e }}">
+    <div class="gbx-page-actions__context">
+      <span class="gbx-page-actions__eyebrow"><span aria-hidden="true"></span> Reader / Human + Agent</span>
+      <code>{{ page.meta.glovebox_source_path | e }}</code>
+    </div>
+    <div class="gbx-page-actions__controls">
+      <button class="gbx-action gbx-action--primary" type="button" data-action="copy-markdown">
+        <span aria-hidden="true">⧉</span> <span class="gbx-action__label">Copy Markdown</span>
+      </button>
+      <div class="gbx-action-menu">
+        <button class="gbx-action gbx-action--more" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="gbx-page-menu">
+          <span class="gbx-action__label">More</span> <span class="gbx-chevron" aria-hidden="true">⌄</span>
+        </button>
+        <div class="gbx-action-menu__panel" id="gbx-page-menu" role="menu" hidden>
+          <a role="menuitem" href="{{ page.meta.glovebox_md_url | e }}" target="_blank" rel="noopener">View raw Markdown (.md)</a>
+          <button role="menuitem" type="button" data-action="copy-prompt">Copy prompt for LLM</button>
+          <a role="menuitem" href="{{ page.meta.glovebox_llms_url | e }}">Open llms.txt index</a>
+          <a role="menuitem" href="{{ page.meta.glovebox_llms_full_url | e }}">Open llms-full.txt bundle</a>
+          <a role="menuitem" href="https://github.com/sgoley/glovebox/blob/main/docs/{{ page.meta.glovebox_source_path | e }}" target="_blank" rel="noopener">Edit on GitHub</a>
+        </div>
+      </div>
+    </div>
+    <span class="gbx-page-actions__status" aria-live="polite" aria-atomic="true"></span>
+  </div>
+  {% endif %}
+  {{ super() }}
+{% endblock %}
