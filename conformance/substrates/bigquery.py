@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -79,6 +80,9 @@ class BigQueryConformanceSubstrate(ConformanceSubstrate):
         "GLOVEBOX_BQ_BASELINE_DATASET": ("GLOVEBOX_CONFORMANCE_BQ_BASELINE_DATASET",),
         "GLOVEBOX_BQ_FORBIDDEN_DATASET": ("GLOVEBOX_CONFORMANCE_BQ_FORBIDDEN_DATASET",),
         "GLOVEBOX_BQ_SANDBOX_PREFIX": ("GLOVEBOX_CONFORMANCE_BQ_SANDBOX_PREFIX",),
+        "GLOVEBOX_BQ_MAX_BYTES_BILLED": ("GLOVEBOX_CONFORMANCE_BQ_MAX_BYTES_BILLED",),
+        "GLOVEBOX_BQ_HARNESS_PRINCIPAL": ("GLOVEBOX_CONFORMANCE_BQ_HARNESS_PRINCIPAL",),
+        "GLOVEBOX_BQ_SANDBOX_PRINCIPAL": ("GLOVEBOX_CONFORMANCE_BQ_SANDBOX_PRINCIPAL",),
     }
 
     def __init__(
@@ -93,6 +97,7 @@ class BigQueryConformanceSubstrate(ConformanceSubstrate):
         sandbox_prefix: str | None = None,
         namespace_suffixes: list[str] | None = None,
         ttl_minutes: int = 180,
+        max_bytes_billed: int | None = None,
         harness_principal: str | None = None,
         sandbox_principal: str | None = None,
     ) -> None:
@@ -125,6 +130,12 @@ class BigQueryConformanceSubstrate(ConformanceSubstrate):
         )
         self.namespace_suffixes = list(namespace_suffixes or [""])
         self.ttl_minutes = ttl_minutes
+        configured_max_bytes = (
+            max_bytes_billed
+            if max_bytes_billed is not None
+            else self._env_value("GLOVEBOX_BQ_MAX_BYTES_BILLED")
+        )
+        self.max_bytes_billed = int(configured_max_bytes) if configured_max_bytes else None
         self.harness_principal = harness_principal or self._env_value(
             "GLOVEBOX_BQ_HARNESS_PRINCIPAL"
         )
@@ -180,6 +191,9 @@ class BigQueryConformanceSubstrate(ConformanceSubstrate):
             listed = client.list_datasets()
         namespaces = set()
         for item in listed:
+            item_project = _first_value(item, "project", "project_id", "projectId")
+            if item_project is not None and self.project and str(item_project) != self.project:
+                continue
             dataset_id = _first_value(item, "dataset_id", "datasetId")
             if dataset_id is None and _record_value(item, "reference") is not None:
                 reference = _record_value(item, "reference")
@@ -373,8 +387,9 @@ class BigQueryConformanceSubstrate(ConformanceSubstrate):
         dataset_id = self._dataset_id(dataset)
         object_hashes = {}
         for table in self._dataset_tables(dataset):
+            columns = self._schema_columns(table)
             metadata = {
-                "columns": self._schema_columns(table),
+                "columns": [[name, column_type] for name, column_type in columns.items()],
                 "row_count": int(_first_value(table, "num_rows", "numRows") or 0),
             }
             object_hashes[self._table_id(table)] = hashlib.sha256(
@@ -403,16 +418,43 @@ class BigQueryConformanceSubstrate(ConformanceSubstrate):
             return family[0], parts[0]
         if len(parts) == 2 and parts[0] in family:
             return parts[0], parts[1]
+        if len(parts) == 3 and parts[0] == self.project and parts[1] in family:
+            return parts[1], parts[2]
         raise PermissionError(f"table is outside the sandbox dataset family: {table}")
 
     def _select_rows(self, dataset: str, table_id: str) -> list[dict[str, Any]]:
         if "`" in dataset or "`" in table_id:
             raise ValueError(f"unsafe BigQuery table identifier: {dataset}.{table_id}")
         path = f"`{self.project}.{self._dataset_id(dataset)}.{table_id}`"
-        query = self._client().query
-        result = query(f"SELECT * FROM {path}")
+        result = self._query(f"SELECT * FROM {path}")
         rows = result.result() if hasattr(result, "result") else result
         return [_row_to_dict(row) for row in rows]
+
+    def _query(self, sql: str) -> Any:
+        query = self._client().query
+        job_config = self._query_job_config()
+        if job_config is not None and self._accepts_job_config(query):
+            return query(sql, job_config=job_config)
+        return query(sql)
+
+    def _query_job_config(self) -> Any | None:
+        if self.max_bytes_billed is None:
+            return None
+        try:
+            from google.cloud import bigquery
+        except ImportError:
+            return None
+        return bigquery.QueryJobConfig(maximum_bytes_billed=self.max_bytes_billed)
+
+    def _accepts_job_config(self, query: Any) -> bool:
+        try:
+            parameters = inspect.signature(query).parameters.values()
+        except (TypeError, ValueError):
+            return False
+        return any(
+            parameter.name == "job_config" or parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters
+        )
 
     def _job_region(self) -> str:
         if not self.location:
