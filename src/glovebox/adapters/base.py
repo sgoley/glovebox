@@ -6,17 +6,107 @@ import re
 from abc import abstractmethod
 from typing import Any, NoReturn, Self
 
+import sqlglot
+from sqlglot import exp
+
 from glovebox.adapters.sql import validate_readonly_sql
 from glovebox.manifest import Profile
 from glovebox.protocols.engine import CheckpointRef, EngineAdapter, EngineState
 
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _NAMESPACE = re.compile(r"[A-Za-z0-9_.-]+")
+_NAMESPACE_SUFFIX = re.compile(r"^_[a-zA-Z0-9_]{1,40}$")
+_TEMPLATE_TOKEN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _UNRESOLVED_TEMPLATE = re.compile(r"(?:\$\{[^}]+\}|\{[a-zA-Z_][a-zA-Z0-9_]*\})")
+_TEMPLATE_VARS = {"RUN_ID", "TICKET_ID", "PR_NUMBER", "GIT_SHA8"}
 
 
 class AdapterNotBoundError(NotImplementedError):
     """Raised when live cloud execution is attempted without a host-side executor."""
+
+
+def resolve_namespace_family(base_namespace: str, suffixes: list[str] | None) -> list[str]:
+    """Resolve a base namespace plus ordered suffixes into a deduplicated family."""
+    if not base_namespace or not _NAMESPACE.fullmatch(base_namespace):
+        raise ValueError(f"Invalid base cloud namespace: {base_namespace!r}")
+    names = []
+    seen = set()
+    for suffix in suffixes or [""]:
+        if suffix != "" and not _NAMESPACE_SUFFIX.fullmatch(suffix):
+            raise ValueError(f"Invalid namespace suffix: {suffix!r}")
+        name = f"{base_namespace}{suffix}"
+        if name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
+
+
+def _table_namespace_candidates(table: exp.Table) -> list[str]:
+    catalog = table.catalog
+    db = table.db
+    candidates = []
+    if catalog and db:
+        candidates.extend((f"{catalog}.{db}", db, catalog))
+    elif db:
+        candidates.append(db)
+    elif catalog:
+        candidates.append(catalog)
+    return list(dict.fromkeys(candidate for candidate in candidates if candidate))
+
+
+def _where_contains_token(where_sql: str, token: str) -> bool:
+    pattern = rf"(?<![A-Za-z0-9_]){re.escape(token)}(?![A-Za-z0-9_])"
+    return re.search(pattern, where_sql, flags=re.IGNORECASE) is not None
+
+
+def check_namespace_policy(
+    sql: str,
+    namespace_policies: dict[str, Any] | None,
+    *,
+    operation: str = "ad_hoc_query",
+) -> None:
+    """Enforce external-table namespace policy guardrails for ad-hoc SQL."""
+    if not namespace_policies or operation != "ad_hoc_query":
+        return
+    try:
+        statements = sqlglot.parse(sql)
+    except sqlglot.errors.ParseError as exc:
+        raise ValueError(f"Invalid SQL: {exc}") from exc
+
+    referenced: list[str] = []
+    where_parts: list[str] = []
+    for statement in statements:
+        if statement is None:
+            continue
+        cte_names = {cte.alias_or_name for cte in statement.find_all(exp.CTE)}
+        for table in statement.find_all(exp.Table):
+            if table.name in cte_names and not table.db and not table.catalog:
+                continue
+            referenced.extend(_table_namespace_candidates(table))
+        where_parts.extend(where.sql() for where in statement.find_all(exp.Where))
+
+    referenced = list(dict.fromkeys(referenced))
+    where_sql = " ".join(where_parts)
+    for namespace in referenced:
+        policy = namespace_policies.get(namespace)
+        if hasattr(policy, "model_dump"):
+            policy = policy.model_dump(by_alias=True)
+        if not isinstance(policy, dict):
+            continue
+        blocked = policy.get("blockAdHocQueries", policy.get("block_ad_hoc_queries", False))
+        if not blocked:
+            continue
+        required = policy.get("requiredPredicates", policy.get("required_predicates", []))
+        missing = [
+            str(token)
+            for token in required
+            if not _where_contains_token(where_sql, str(token))
+        ]
+        if missing:
+            raise PermissionError(
+                f"ad-hoc query against namespace {namespace!r} requires predicates: "
+                + ", ".join(missing)
+            )
 
 
 class CloudCarveOutAdapter(EngineAdapter):
@@ -25,17 +115,32 @@ class CloudCarveOutAdapter(EngineAdapter):
     engine_name = "cloud"
     default_orphan_prefix = "_sandbox_"
 
-    def __init__(self, profile: Profile, *, run_id: str | None = None) -> None:
+    def __init__(
+        self,
+        profile: Profile,
+        *,
+        run_id: str | None = None,
+        template_vars: dict[str, Any] | None = None,
+    ) -> None:
         self.profile = profile
         self.run_id = run_id or "dry_run"
+        merged_template_vars = dict(self._configured_template_vars())
+        if template_vars:
+            merged_template_vars.update(template_vars)
         self.target_namespace = self._resolve_target_namespace(
-            profile.target_namespace, self.run_id
+            profile.target_namespace, self.run_id, template_vars=merged_template_vars
         )
         self._validate_profile()
 
     @classmethod
-    def from_profile(cls, profile: Profile, *, run_id: str | None = None) -> Self:
-        return cls(profile, run_id=run_id)
+    def from_profile(
+        cls,
+        profile: Profile,
+        *,
+        run_id: str | None = None,
+        template_vars: dict[str, Any] | None = None,
+    ) -> Self:
+        return cls(profile, run_id=run_id, template_vars=template_vars)
 
     @property
     def engine_options(self) -> dict[str, Any]:
@@ -47,6 +152,38 @@ class CloudCarveOutAdapter(EngineAdapter):
         if sweep and sweep.namespace_prefix:
             return sweep.namespace_prefix
         return self.default_orphan_prefix
+
+    @property
+    def namespace_suffixes(self) -> list[str] | None:
+        value = self._profile_option(
+            "namespace_suffixes", "namespaceSuffixes", "namespace_suffixes"
+        )
+        return list(value) if isinstance(value, list) else value
+
+    @property
+    def namespace_family(self) -> list[str]:
+        return resolve_namespace_family(self.target_namespace, self.namespace_suffixes)
+
+    @property
+    def namespace_policies(self) -> dict[str, Any] | None:
+        value = self._profile_option(
+            "namespace_policies", "namespacePolicies", "namespace_policies"
+        )
+        return value if isinstance(value, dict) else None
+
+    @property
+    def retain_hours(self) -> int | None:
+        value = self._profile_option("retain_hours", "retainHours", "retain_hours")
+        return int(value) if value is not None else None
+
+    @property
+    def time_travel_at(self) -> str | None:
+        value = self._profile_option("time_travel_at", "timeTravelAt", "time_travel_at")
+        if value is None:
+            return None
+        if hasattr(value, "isoformat"):
+            return str(value.isoformat())
+        return str(value)
 
     def provision(self) -> EngineState:
         self._raise_unbound("provision the carve-out")
@@ -65,6 +202,7 @@ class CloudCarveOutAdapter(EngineAdapter):
 
     def execute_readonly(self, sql: str) -> list[dict[str, Any]]:
         self.validate_readonly_sql(sql)
+        check_namespace_policy(sql, self.namespace_policies)
         self._raise_unbound("execute read-only SQL")
 
     def sweep_orphans(self, prefix: str, max_age_minutes: int) -> list[str]:
@@ -83,6 +221,7 @@ class CloudCarveOutAdapter(EngineAdapter):
                 "ttlMinutes": self.profile.ttl_minutes,
                 "orphanPrefix": self.orphan_prefix,
                 "readOnlyNamespaces": list(self.profile.read_only_namespaces),
+                "namespaceFamily": list(self.namespace_family),
             },
         )
 
@@ -130,22 +269,62 @@ class CloudCarveOutAdapter(EngineAdapter):
             raise ValueError("limits.maxBytesBilled must not exceed limits.maxTotalBytesBilled")
 
     @staticmethod
-    def _resolve_target_namespace(template: str | None, run_id: str) -> str:
+    def _resolve_target_namespace(
+        template: str | None,
+        run_id: str,
+        *,
+        template_vars: dict[str, Any] | None = None,
+    ) -> str:
         if template is None or not template.strip():
             raise ValueError("cloud carve-out profiles require targetNamespace")
         if not _RUN_ID.fullmatch(run_id):
             raise ValueError(f"Invalid run identifier for cloud namespace resolution: {run_id!r}")
-        resolved = (
-            template.strip()
-            .replace("${RUN_ID}", run_id)
-            .replace("${run_id}", run_id)
-            .replace("{run_id}", run_id)
-        )
+
+        values: dict[str, str] = {"RUN_ID": run_id}
+        for key, value in (template_vars or {}).items():
+            canonical = str(key).upper()
+            if canonical not in _TEMPLATE_VARS:
+                raise ValueError(f"Unknown targetNamespace template variable: {key!r}")
+            if value is not None:
+                values[canonical] = str(value)
+
+        def replace(match: re.Match[str]) -> str:
+            key = match.group(1) or match.group(2)
+            canonical = key.upper()
+            if canonical not in _TEMPLATE_VARS:
+                raise ValueError(f"Unknown targetNamespace template placeholder: {key!r}")
+            value = values.get(canonical)
+            if value is None:
+                raise ValueError(
+                    f"targetNamespace template placeholder {key!r} has no supplied value"
+                )
+            if not _RUN_ID.fullmatch(value):
+                raise ValueError(
+                    f"Unsafe targetNamespace template value for {canonical}: {value!r}"
+                )
+            return value
+
+        resolved = _TEMPLATE_TOKEN.sub(replace, template.strip())
         if _UNRESOLVED_TEMPLATE.search(resolved):
             raise ValueError(f"targetNamespace contains an unresolved template: {template!r}")
         if not _NAMESPACE.fullmatch(resolved):
             raise ValueError(f"Invalid resolved cloud target namespace: {resolved!r}")
         return resolved
+
+    def _configured_template_vars(self) -> dict[str, Any]:
+        configured = self.profile.engine_options.get(
+            "templateVars"
+        ) or self.profile.engine_options.get("template_variables")
+        return dict(configured) if isinstance(configured, dict) else {}
+
+    def _profile_option(self, attribute: str, *option_names: str) -> Any:
+        value = getattr(self.profile, attribute, None)
+        if value not in (None, [], {}):
+            return value
+        for name in option_names:
+            if name in self.engine_options:
+                return self.engine_options[name]
+        return value
 
     @staticmethod
     def _validate_sweep_arguments(prefix: str, max_age_minutes: int) -> None:

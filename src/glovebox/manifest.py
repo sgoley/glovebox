@@ -222,12 +222,98 @@ class ProjectionConfig(GloveboxModel):
     max_snapshots: int = Field(default=8, ge=1, alias="maxSnapshots")
 
 
+class AgentRuntimeConfig(GloveboxModel):
+    adapter: Literal["generic-mcp", "claude-agent-sdk", "codex", "subprocess", "custom"] = (
+        "generic-mcp"
+    )
+    host: Literal["local", "container", "agentcore", "spcs", "custom"] = "local"
+    max_steps: int = Field(default=40, ge=1, alias="maxSteps")
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
 class AgentsConfig(GloveboxModel):
     topology: Literal["single-agent", "dual-layer"] = "dual-layer"
+    runtime: AgentRuntimeConfig | None = None
     director: DirectorAgentConfig | None = None
     workers: dict[str, WorkerAgentConfig] = Field(default_factory=dict)
     budgets: AgentBudgetsConfig | None = None
     projection: ProjectionConfig | None = None
+
+
+class PinConfig(GloveboxModel):
+    git_commit_sha: str | None = Field(default=None, alias="gitCommitSha")
+    git_tree_sha: str | None = Field(default=None, alias="gitTreeSha")
+    base_ref: str = Field(default="main", alias="baseRef")
+    manifest_uri: str | None = Field(default=None, alias="manifestUri")
+    manifest_etag: str | None = Field(default=None, alias="manifestEtag")
+    manifest_sha256: str | None = Field(default=None, alias="manifestSha256")
+    time_travel_at: datetime | None = Field(default=None, alias="timeTravelAt")
+
+
+class TransformConfig(GloveboxModel):
+    engine: Literal["dbt", "sqlmesh", "sql", "custom"] = "dbt"
+    project_dir: str = Field(default="/workspace", alias="projectDir")
+    state_snapshot_id: str | None = Field(default=None, alias="stateSnapshotId")
+    defer: bool = True
+    favor_state: bool = Field(default=True, alias="favorState")
+    selection: str = "state:modified+"
+    exclude_tags: list[str] = Field(default_factory=list, alias="excludeTags")
+    keep_modified_excluded_tags: bool = Field(default=True, alias="keepModifiedExcludedTags")
+    requires_full_triggers: list[
+        Literal[
+            "removed_models",
+            "removed_macros",
+            "changed_external_sources",
+            "package_lock_drift",
+            "vars_drift",
+            "dbt_version_drift",
+            "missing_baseline_coverage",
+        ]
+    ] = Field(
+        default_factory=lambda: [
+            "removed_models",
+            "removed_macros",
+            "changed_external_sources",
+            "package_lock_drift",
+            "vars_drift",
+            "dbt_version_drift",
+            "missing_baseline_coverage",
+        ],
+        alias="requiresFullTriggers",
+    )
+
+
+class LockCheckConfig(GloveboxModel):
+    enabled: bool = False
+    mode: Literal["strict", "warn"] = "strict"
+    base_ref: str = Field(default="main", alias="baseRef")
+    files: list[str] = Field(
+        default_factory=lambda: ["poetry.lock", "uv.lock", "package-lock.yml"]
+    )
+
+
+class SessionsConfig(GloveboxModel):
+    mode: Literal["single", "chain"] = "single"
+    parent_change_patch: str | None = Field(default=None, alias="parentChangePatch")
+    handoff_path: str = Field(default="/artifacts/handoff.md", alias="handoffPath")
+    emit_change_patch: bool = Field(default=True, alias="emitChangePatch")
+    change_patch_path: str = Field(default="/artifacts/change.patch", alias="changePatchPath")
+    emit_sandbox_check: bool = Field(default=True, alias="emitSandboxCheck")
+    sandbox_check_path: str = Field(
+        default="/artifacts/sandbox-check.json", alias="sandboxCheckPath"
+    )
+    max_chain_depth: int = Field(default=10, ge=1, alias="maxChainDepth")
+
+
+class NamespacePolicyConfig(GloveboxModel):
+    external_table: bool = Field(default=False, alias="externalTable")
+    block_ad_hoc_queries: bool = Field(default=False, alias="blockAdHocQueries")
+    required_predicates: list[str] = Field(default_factory=list, alias="requiredPredicates")
+    redirect_ddl_namespace: str | None = Field(default=None, alias="redirectDdlNamespace")
+
+
+class SeverityPolicyConfig(GloveboxModel):
+    fail_on_warn: bool = Field(default=False, alias="failOnWarn")
 
 
 class ToolPolicy(GloveboxModel):
@@ -295,15 +381,21 @@ class SpcsConfig(GloveboxModel):
     use_cortex_inference: bool = Field(default=True, alias="useCortexInference")
 
 
-class Profile(GloveboxModel):
+class ProfileConfig(GloveboxModel):
     engine: Literal[
         "duckdb", "postgres", "bigquery", "snowflake", "databricks", "iceberg", "custom"
     ]
     mode: Literal["hermetic", "clone", "hybrid"]
     dialect_shim: str | None = Field(default=None, alias="dialectShim")
     target_namespace: str | None = Field(default=None, alias="targetNamespace")
+    namespace_suffixes: list[str] = Field(default_factory=list, alias="namespaceSuffixes")
     read_only_namespaces: list[str] = Field(default_factory=list, alias="readOnlyNamespaces")
+    namespace_policies: dict[str, NamespacePolicyConfig] = Field(
+        default_factory=dict, alias="namespacePolicies"
+    )
     ttl_minutes: int | None = Field(default=None, ge=1, alias="ttlMinutes")
+    retain_hours: int | None = Field(default=None, ge=1, alias="retainHours")
+    time_travel_at: datetime | None = Field(default=None, alias="timeTravelAt")
     orphan_sweep: OrphanSweepPolicy | None = Field(default=None, alias="orphanSweep")
     network: Literal["none", "proxy-only", "allowlist"] = "none"
     allowlist: list[str] = Field(default_factory=list)
@@ -329,23 +421,36 @@ class Profile(GloveboxModel):
         return self
 
 
-class VerificationGate(GloveboxModel):
+Profile = ProfileConfig
+
+
+class VerifyGate(GloveboxModel):
     name: str | None = None
     type: Literal[
         "sqlfluff",
         "dbt-test",
+        "dbt-dry-run",
         "pytest",
         "idempotency",
         "data-diff",
+        "prod-diff",
         "schema-contract",
         "cost-gate",
+        "lock-check",
         "command",
     ]
     command: str | None = None
     against: str | None = None
+    selector: str | None = None
+    vars: dict[str, Any] = Field(default_factory=dict)
+    exclude: list[str] = Field(default_factory=list)
+    severity_policy: SeverityPolicyConfig | None = Field(default=None, alias="severityPolicy")
     fail_on_schema_break: bool | None = Field(default=None, alias="failOnSchemaBreak")
     max_bytes_delta_pct: float | None = Field(default=None, ge=0, alias="maxBytesDeltaPct")
     config: dict[str, Any] = Field(default_factory=dict)
+
+
+VerificationGate = VerifyGate
 
 
 class GloveboxManifest(GloveboxModel):
@@ -362,9 +467,13 @@ class GloveboxManifest(GloveboxModel):
     )
     tool_policy: ToolPolicy | None = Field(default=None, alias="toolPolicy")
     agents: AgentsConfig | None = None
+    pin: PinConfig | None = None
+    transform: TransformConfig | None = None
+    lock_check: LockCheckConfig | None = Field(default=None, alias="lockCheck")
+    sessions: SessionsConfig | None = None
     default_profile: str | None = Field(default=None, alias="defaultProfile")
-    profiles: dict[str, Profile] = Field(min_length=1)
-    verify: list[VerificationGate] = Field(default_factory=list)
+    profiles: dict[str, ProfileConfig] = Field(min_length=1)
+    verify: list[VerifyGate] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def agents_do_not_escalate_privilege(self) -> GloveboxManifest:

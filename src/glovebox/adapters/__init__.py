@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from glovebox.adapters.base import AdapterNotBoundError, CloudCarveOutAdapter
-from glovebox.adapters.bigquery import BigQueryEngineAdapter
+from glovebox.adapters.bigquery import BigQueryEngineAdapter, BigQueryExecutor
 from glovebox.adapters.databricks import DatabricksEngineAdapter
 from glovebox.adapters.duckdb import DuckDBEngineAdapter
 from glovebox.adapters.snowflake import SnowflakeEngineAdapter
@@ -40,6 +40,7 @@ __all__ = [
     "PRIMARY_ENGINE_ADAPTERS",
     "AdapterNotBoundError",
     "BigQueryEngineAdapter",
+    "BigQueryExecutor",
     "CloudCarveOutAdapter",
     "DatabricksEngineAdapter",
     "DuckDBEngineAdapter",

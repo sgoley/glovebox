@@ -44,32 +44,45 @@ CMD []
 FROM core AS dbt
 
 USER root
+ARG DBT_CORE_VERSION=""
+ARG DBT_DUCKDB_VERSION=""
+ARG SQLFLUFF_VERSION=""
+ARG SQLFMT_VERSION=""
+# Prepare project dependencies host-side (`dbt deps` / `uv sync`) before container launch so runtime stays strictly `--network none`.
 RUN uv pip install --system --no-cache \
-    dbt-core \
-    dbt-duckdb \
-    sqlfluff
+    "dbt-core${DBT_CORE_VERSION:+==${DBT_CORE_VERSION}}" \
+    "dbt-duckdb${DBT_DUCKDB_VERSION:+==${DBT_DUCKDB_VERSION}}" \
+    "sqlfluff${SQLFLUFF_VERSION:+==${SQLFLUFF_VERSION}}"
+# Keep sqlfmt isolated from dbt-core so their pathspec requirements cannot conflict.
+RUN UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
+    uv tool install "shandy-sqlfmt[jinjafmt]${SQLFMT_VERSION:+==${SQLFMT_VERSION}}" \
+    && chmod -R a+rX /opt/uv-tools
 USER glovebox
 
 FROM dbt AS dbt-bigquery
 
 USER root
-RUN uv pip install --system --no-cache dbt-bigquery
+ARG DBT_BIGQUERY_VERSION=""
+RUN uv pip install --system --no-cache "dbt-bigquery${DBT_BIGQUERY_VERSION:+==${DBT_BIGQUERY_VERSION}}"
 USER glovebox
 
 FROM dbt AS dbt-snowflake
 
 USER root
-RUN uv pip install --system --no-cache dbt-snowflake
+ARG DBT_SNOWFLAKE_VERSION=""
+RUN uv pip install --system --no-cache "dbt-snowflake${DBT_SNOWFLAKE_VERSION:+==${DBT_SNOWFLAKE_VERSION}}"
 USER glovebox
 
 FROM dbt AS dbt-databricks
 
 USER root
-RUN uv pip install --system --no-cache dbt-databricks
+ARG DBT_DATABRICKS_VERSION=""
+RUN uv pip install --system --no-cache "dbt-databricks${DBT_DATABRICKS_VERSION:+==${DBT_DATABRICKS_VERSION}}"
 USER glovebox
 
 FROM dbt AS dbt-postgres
 
 USER root
-RUN uv pip install --system --no-cache dbt-postgres
+ARG DBT_POSTGRES_VERSION=""
+RUN uv pip install --system --no-cache "dbt-postgres${DBT_POSTGRES_VERSION:+==${DBT_POSTGRES_VERSION}}"
 USER glovebox

@@ -363,6 +363,25 @@
           "enum": ["single-agent", "dual-layer"],
           "default": "dual-layer"
         },
+        "runtime": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Pluggable host/agent-loop runtime binding.",
+          "properties": {
+            "adapter": {
+              "type": "string",
+              "enum": ["generic-mcp", "claude-agent-sdk", "codex", "subprocess", "custom"],
+              "default": "generic-mcp"
+            },
+            "host": {
+              "type": "string",
+              "enum": ["local", "container", "agentcore", "spcs", "custom"],
+              "default": "local"
+            },
+            "maxSteps": { "type": "integer", "minimum": 1, "default": 40 },
+            "config": { "type": "object" }
+          }
+        },
         "budgets": {
           "type": "object",
           "additionalProperties": false,
@@ -515,6 +534,109 @@
         }
       }
     },
+    "pin": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Unified pin T binding code revision, production manifest artifact, and warehouse time-travel state to one immutable point in time.",
+      "properties": {
+        "gitCommitSha": { "type": "string" },
+        "gitTreeSha": { "type": "string" },
+        "baseRef": { "type": "string", "default": "main" },
+        "manifestUri": { "type": "string" },
+        "manifestEtag": { "type": "string" },
+        "manifestSha256": { "type": "string" },
+        "timeTravelAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO-8601 timestamp T used for Snowflake AT(TIMESTAMP => T) / BigQuery FOR SYSTEM_TIME AS OF T queries."
+        }
+      }
+    },
+    "transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Transformation runner configuration supporting dbt state deferral, slim selection, and conservative slim-to-full escalation triggers.",
+      "properties": {
+        "engine": {
+          "type": "string",
+          "enum": ["dbt", "sqlmesh", "sql", "custom"],
+          "default": "dbt"
+        },
+        "projectDir": { "type": "string", "default": "/workspace" },
+        "stateSnapshotId": { "type": "string" },
+        "defer": { "type": "boolean", "default": true },
+        "favorState": { "type": "boolean", "default": true },
+        "selection": { "type": "string", "default": "state:modified+" },
+        "excludeTags": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "keepModifiedExcludedTags": { "type": "boolean", "default": true },
+        "requiresFullTriggers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "removed_models",
+              "removed_macros",
+              "changed_external_sources",
+              "package_lock_drift",
+              "vars_drift",
+              "dbt_version_drift",
+              "missing_baseline_coverage"
+            ]
+          },
+          "default": [
+            "removed_models",
+            "removed_macros",
+            "changed_external_sources",
+            "package_lock_drift",
+            "vars_drift",
+            "dbt_version_drift",
+            "missing_baseline_coverage"
+          ]
+        }
+      }
+    },
+    "lockCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Dependency lockfile integrity policy refusing or warning when session lockfiles diverge from baseRef.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "mode": {
+          "type": "string",
+          "enum": ["strict", "warn"],
+          "default": "strict"
+        },
+        "baseRef": { "type": "string", "default": "main" },
+        "files": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["poetry.lock", "uv.lock", "package-lock.yml"]
+        }
+      }
+    },
+    "sessions": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Sequential session chaining (autoresearch pattern) carrying change.patch and handoff.md across incremental sessions.",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["single", "chain"],
+          "default": "single"
+        },
+        "parentChangePatch": { "type": "string" },
+        "handoffPath": { "type": "string", "default": "/artifacts/handoff.md" },
+        "emitChangePatch": { "type": "boolean", "default": true },
+        "changePatchPath": { "type": "string", "default": "/artifacts/change.patch" },
+        "emitSandboxCheck": { "type": "boolean", "default": true },
+        "sandboxCheckPath": { "type": "string", "default": "/artifacts/sandbox-check.json" },
+        "maxChainDepth": { "type": "integer", "minimum": 1, "default": 10 }
+      }
+    },
     "defaultProfile": {
       "type": "string",
       "description": "Name of the default execution profile in `profiles`."
@@ -540,16 +662,32 @@
             "enum": [
               "sqlfluff",
               "dbt-test",
+              "dbt-dry-run",
               "pytest",
               "idempotency",
               "data-diff",
+              "prod-diff",
               "schema-contract",
               "cost-gate",
+              "lock-check",
               "command"
             ]
           },
           "command": { "type": "string" },
           "against": { "type": "string" },
+          "selector": { "type": "string" },
+          "vars": { "type": "object" },
+          "exclude": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "severityPolicy": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "failOnWarn": { "type": "boolean", "default": false }
+            }
+          },
           "failOnSchemaBreak": { "type": "boolean" },
           "maxBytesDeltaPct": { "type": "number", "minimum": 0 },
           "config": { "type": "object" }
@@ -607,16 +745,48 @@
         },
         "targetNamespace": {
           "type": "string",
-          "description": "Ephemeral schema/dataset/database pattern (e.g. _sandbox_${RUN_ID})."
+          "description": "Ephemeral schema/dataset/database pattern supporting ${RUN_ID}, ${TICKET_ID}, ${PR_NUMBER}, and ${GIT_SHA8} (e.g. _sandbox_${RUN_ID})."
+        },
+        "namespaceSuffixes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional dataset/schema suffixes provisioned, TTL-labeled, torn down, and swept atomically as one namespace family (e.g. ['', '_cleansed', '_modeled', '_output'])."
         },
         "readOnlyNamespaces": {
           "type": "array",
           "items": { "type": "string" }
         },
+        "namespacePolicies": {
+          "type": "object",
+          "description": "Per-namespace access/DDL protection policies (e.g. blocking unpredicated external-table scans or redirecting external DDL into a sandbox dataset).",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "externalTable": { "type": "boolean", "default": false },
+              "blockAdHocQueries": { "type": "boolean", "default": false },
+              "requiredPredicates": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "redirectDdlNamespace": { "type": "string" }
+            }
+          }
+        },
         "ttlMinutes": {
           "type": "integer",
           "minimum": 1,
           "description": "Automatic expiration TTL for cloud resources."
+        },
+        "retainHours": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional extended retention window for PR-review holds before orphan sweep reclaims the namespace."
+        },
+        "timeTravelAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional profile-level warehouse time-travel timestamp overriding pin.timeTravelAt."
         },
         "orphanSweep": {
           "type": "object",

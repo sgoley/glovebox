@@ -5,10 +5,19 @@ import yaml
 from pydantic import ValidationError
 
 from glovebox.manifest import (
+    AgentRuntimeConfig,
     GloveboxManifest,
+    LockCheckConfig,
+    NamespacePolicyConfig,
     OrphanSweepPolicy,
+    PinConfig,
+    ProfileConfig,
+    SessionsConfig,
+    SeverityPolicyConfig,
     ToolPolicy,
+    TransformConfig,
     UpstreamSnapshot,
+    VerifyGate,
     load_manifest,
     validate_manifest_dict,
 )
@@ -318,3 +327,109 @@ def test_read_only_worker_rejects_mutating_tools(tool: str) -> None:
     data["agents"]["workers"]["retriever"]["allowedTools"] = [tool]
     with pytest.raises(ValidationError, match="read-only but declares mutating tools"):
         GloveboxManifest.model_validate(data)
+
+
+def test_new_manifest_blocks_and_profile_policies_parse_aliases() -> None:
+    data = minimal_manifest()
+    data.update(
+        {
+            "pin": {
+                "gitCommitSha": "commit-a",
+                "gitTreeSha": "tree-a",
+                "baseRef": "release",
+                "manifestUri": "artifact://manifest",
+                "manifestEtag": "etag-a",
+                "manifestSha256": "a" * 64,
+                "timeTravelAt": "2025-01-02T03:04:05Z",
+            },
+            "transform": {
+                "engine": "dbt",
+                "projectDir": "transformations",
+                "stateSnapshotId": "state-a",
+                "defer": False,
+                "favorState": False,
+                "selection": "state:modified+",
+                "excludeTags": ["slow"],
+                "keepModifiedExcludedTags": False,
+                "requiresFullTriggers": ["vars_drift"],
+            },
+            "lockCheck": {
+                "enabled": True,
+                "mode": "warn",
+                "baseRef": "release",
+                "files": ["uv.lock"],
+            },
+            "sessions": {
+                "mode": "chain",
+                "parentChangePatch": "../parent/change.patch",
+                "handoffPath": "artifacts/handoff.md",
+                "emitChangePatch": True,
+                "changePatchPath": "artifacts/change.patch",
+                "emitSandboxCheck": True,
+                "sandboxCheckPath": "artifacts/sandbox-check.json",
+                "maxChainDepth": 4,
+            },
+            "agents": {"runtime": {"adapter": "subprocess", "host": "container", "maxSteps": 8}},
+            "verify": [
+                {
+                    "type": "dbt-dry-run",
+                    "selector": "state:modified+",
+                    "vars": {"run_date": "2025-01-02"},
+                    "exclude": ["tag:slow"],
+                    "severityPolicy": {"failOnWarn": True},
+                },
+                {"type": "prod-diff"},
+                {"type": "lock-check"},
+            ],
+        }
+    )
+    profile = data["profiles"]["local"]
+    profile.update(
+        {
+            "namespaceSuffixes": ["", "_modeled"],
+            "namespacePolicies": {
+                "external": {
+                    "externalTable": True,
+                    "blockAdHocQueries": True,
+                    "requiredPredicates": ["event_date"],
+                    "redirectDdlNamespace": "sandbox",
+                }
+            },
+            "retainHours": 72,
+            "timeTravelAt": "2025-01-02T03:04:05Z",
+        }
+    )
+
+    manifest = GloveboxManifest.model_validate(data)
+    assert isinstance(manifest.pin, PinConfig)
+    assert manifest.pin.git_tree_sha == "tree-a"
+    assert manifest.pin.time_travel_at is not None
+    assert isinstance(manifest.transform, TransformConfig)
+    assert manifest.transform.requires_full_triggers == ["vars_drift"]
+    assert isinstance(manifest.lock_check, LockCheckConfig)
+    assert manifest.lock_check.files == ["uv.lock"]
+    assert isinstance(manifest.sessions, SessionsConfig)
+    assert manifest.sessions.max_chain_depth == 4
+    assert isinstance(manifest.agents.runtime, AgentRuntimeConfig)
+    assert manifest.agents.runtime.max_steps == 8
+    local = manifest.profiles["local"]
+    assert isinstance(local, ProfileConfig)
+    assert local.namespace_suffixes == ["", "_modeled"]
+    assert isinstance(local.namespace_policies["external"], NamespacePolicyConfig)
+    assert local.namespace_policies["external"].required_predicates == ["event_date"]
+    assert local.retain_hours == 72
+    assert local.time_travel_at is not None
+    assert [gate.type for gate in manifest.verify] == ["dbt-dry-run", "prod-diff", "lock-check"]
+    assert isinstance(manifest.verify[0].severity_policy, SeverityPolicyConfig)
+    assert manifest.verify[0].severity_policy.fail_on_warn is True
+
+
+def test_new_manifest_models_remain_closed_and_validate_enum_values() -> None:
+    with pytest.raises(ValidationError):
+        PinConfig.model_validate({"unexpected": True})
+    with pytest.raises(ValidationError):
+        TransformConfig.model_validate({"requiresFullTriggers": ["unknown-trigger"]})
+    with pytest.raises(ValidationError):
+        VerifyGate.model_validate({"type": "not-a-gate"})
+    with pytest.raises(ValidationError):
+        SessionsConfig.model_validate({"maxChainDepth": 0})

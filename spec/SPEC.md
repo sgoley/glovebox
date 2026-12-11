@@ -37,6 +37,9 @@ Each profile selects an `engine` (`duckdb`, `postgres`, `bigquery`, `snowflake`,
 - **`hermetic`:** Completely local, offline execution with sub-second snapshot/reset. Supports optional `dialectShim` for local SQL dialect emulation.
 - **`clone`:** Ephemeral isolated cloud state (e.g., zero-copy warehouse clones, Iceberg/LakeFS branches) tagged with a mandatory `ttlMinutes`.
 - **`hybrid`:** Read-only access to approved upstream/staging namespaces (`readOnlyNamespaces`) with all writes jailed to an ephemeral `targetNamespace`.
+- **Multi-dataset namespace families (`namespaceSuffixes`):** `targetNamespace` patterns support the context variables `${RUN_ID}`, `${TICKET_ID}`, `${PR_NUMBER}`, and `${GIT_SHA8}`. Optional `namespaceSuffixes` expand one logical carve-out into a family of schemas/datasets that are provisioned, TTL-labeled, torn down, and swept atomically. For BigQuery families, adapters preserve the invariant `default_partition_expiration_ms = NULL` so dataset-level partition expiration cannot delete review or baseline tables outside the declared lifecycle.
+- **Review holds (`retainHours`):** An optional extended retention window keeps a namespace family available for human or pull-request review before normal orphan sweeping reclaims it.
+- **External-table policies (`namespacePolicies`):** Per-namespace policy entries mark external-table namespaces (`externalTable`), block ad hoc scans (`blockAdHocQueries`), require scan predicates (`requiredPredicates`), and redirect external-table DDL into a sandbox-controlled namespace (`redirectDdlNamespace`).
 
 ### 3. Data Seeding & PII Sanitization (`data`)
 - **Schema sources:** `ddl`, `dbt-manifest`, `information-schema`, `iceberg-metadata`, or `custom`.
@@ -47,9 +50,10 @@ Each profile selects an `engine` (`duckdb`, `postgres`, `bigquery`, `snowflake`,
   - `empty` — schema-only provisioning.
 - **PII policy:** Declarative column rules (`salted_hash`, `redact`, `format_preserving_fake`, `date_shift`, `drop`) enforced *prior* to data materialization in the sandbox.
 
-### 4. Logical Clock & Multi-Tick Replay (`time`)
+### 4. Logical Clock, Unified Pin & Multi-Tick Replay (`time`, `pin`)
 - **`asOf` & `timezone`:** Sets a deterministic logical clock exposed via `GLOVEBOX_AS_OF` and `GLOVEBOX_TIMEZONE`, propagated to orchestrator shims and SQL macro overrides.
 - **`ticks`:** Ordered list of logical timestamps paired with incremental fixture drops, enabling tests of incremental models, SCD Type 2 snapshots, late-arriving facts, and backfill idempotency.
+- **Unified pin `T` (`pin`):** `pin` binds one immutable reference point across source and warehouse state: `gitCommitSha` and merge-commit-invariant `gitTreeSha` identify the exact code content; `manifestUri`, `manifestEtag`, and `manifestSha256` identify the production manifest artifact; and `timeTravelAt` is the ISO-8601 warehouse timestamp `T` used for time-travel reads such as Snowflake `AT(TIMESTAMP => T)` or BigQuery `FOR SYSTEM_TIME AS OF T`. `pin.baseRef` names the comparison branch (default `main`), and a profile-level `timeTravelAt` may override the pin for one backend.
 
 ### 5. Orchestrator & External Dependency Shims (`shims`)
 - **Orchestrators (`airflow`, `dagster`, `prefect`):** Lightweight local shims that mock metadata stores, connections/variables, IO managers, and sensors without requiring a full distributed cluster.
@@ -67,22 +71,40 @@ Each profile selects an `engine` (`duckdb`, `postgres`, `bigquery`, `snowflake`,
 - **Hard limits:** Memory, CPU threads, statement timeout, `maxBytesBilled`, `maxTotalBytesBilled`, and `maxQueries`.
 - **DuckDB defense-in-depth:** `enable_external_access = false`, `autoload_known_extensions = false`, `autoinstall_known_extensions = false`, and `lock_configuration = true` applied before user or agent code executes.
 
-### 7. Verification, Receipts & Data Contracts (`verify`, `receiptsDir`)
+### 7. Verification, Signed Receipts & Data Contracts (`verify`, `toolPolicy.receiptsDir`)
 Declarative verification gates:
 - Static/structural: `sqlfluff`, `schema-contract`.
-- Functional: `dbt-test`, `pytest`, `command`.
-- Data-aware: `idempotency` (re-run at same logical clock and assert zero diff), `data-diff` (row count, PK overlap, null/distribution drift vs. baseline), and `cost-gate` (bytes scanned delta threshold).
-- **Machine-bound receipts (`requireReceiptsForCompletion`):** Every verification and transform execution emits a fingerprinted JSON receipt under `/artifacts/receipts/` linked to its `tool-audit.jsonl` invocation ID and target assets. When `requireReceiptsForCompletion` is enabled, a run cannot close as complete on prose claims alone—every required gate must have a passing receipt.
+- Functional: `dbt-test`, `dbt-dry-run` (non-materializing compile/plan validation for selected dbt nodes, plus adapter dry-run cost validation where supported), `pytest`, `command`.
+- Data-aware: `idempotency` (re-run at same logical clock and assert zero diff), `data-diff` (row count, PK overlap, null/distribution drift vs. baseline), `prod-diff`, and `cost-gate` (bytes scanned delta threshold).
+- Dependency integrity: `lock-check`, backed by the top-level `lockCheck` policy.
+- **Harness-owned production diff (`prod-diff`):** Compares sandbox outputs with the production baseline pinned at `T` through trusted host-side verification rather than direct agent access to production credentials or control planes.
+- **Cryptographically signed git-bound receipts (`requireReceiptsForCompletion`):** Every verification and transform execution emits a fingerprinted JSON receipt under `toolPolicy.receiptsDir` (default `/artifacts/receipts`), linked to its `tool-audit.jsonl` invocation ID and target assets. Receipt bundles are signed with a host-held key—HMAC-SHA256 by default, with pluggable Ed25519—so signing secrets never enter the sandbox. The trusted host-side `verify_bundle` operation validates signatures and payload digests, uses `git_tree_sha` for merge-commit-invariant source identity, checks `baseline_sha` for stale or mixed baselines, and reconciles per-node results and cost summaries. When `requireReceiptsForCompletion` is enabled, a run cannot close as complete on prose claims alone—every required gate must have a passing receipt.
 
 ### 8. Checkpointing, Dual-Graph Coverage & Dual-Layer Agent Orchestration (`agents`)
 - **Checkpointing:** Adapters support named checkpoints (`checkpoint(name)` / `restore(name)`) over an immutable seeded baseline so humans, CI jobs, or iterative agents can branch and rewind state cheaply.
 - **Dual-graph model & intent-scoped projections (`agents.projection`):** Glovebox separates the **program-owned Catalog/Lineage Asset Graph** (models, tables, columns, DAGs) from the **per-run Intent/Evidence Graph** (`goal → intent → fact → receipt`), linked via asset anchors to maintain an objective coverage ledger (tested vs. uncovered downstream assets). Workers launch with bounded, intent-scoped lineage projections (`lineageDepth`, `maxFacts`, `maxSnapshots`, plus explicit `omitted` counts) rather than dumping the entire catalog.
 - **Two-tier budgets & wrap-up reserve (`agents.budgets`):** Caps both total task spend (`taskMaxTokens`, `taskMaxTurns`) and individual worker intents (`intentMaxTokens`, `intentMaxTurns`), holding a wrap-up reserve (`wrapUpReserveTokens`, `wrapUpReserveTurns`) so the Director cleanly verifies and closes instead of spawning new workers near exhaustion.
+- **Pluggable agent-loop runtime (`agents.runtime`):** The host binds agent execution to a `generic-mcp` (default), `claude-agent-sdk`, `codex`, `subprocess`, or `custom` adapter, running on a `local`, `container`, `agentcore`, `spcs`, or `custom` host with bounded `maxSteps` and adapter-specific `config`. The runtime is only an invocation mechanism: it does not widen privileges and may expose tools solely through the governed surface already allowed by `toolPolicy.allowedAgentTools` and each role's allowlist.
 - **Dual-layer topology (`agents`):** Glovebox models an opinionated **Director + Worker** orchestration layer (`topology: dual-layer`):
   - **Director:** A high-reasoning frontier model (`plan`, `read`, `review`, `delegate`, with optional `fallbackModels`) that decomposes pipeline tasks, inspects diffs/contracts, manages checkpoints, and dispatches scoped workers—without spending frontier context on bulk retrieval or repetitive edits.
   - **Operation-scoped Workers:** Lighter or specialized models (`retrieve`, `read`, `write`, `verify`, with optional `fallbackModels`) bound to narrow tool allowlists and `writablePaths` (read/retrieve/verify workers default to `writablePaths: []` and cannot invoke mutating tools).
   - **Zero privilege escalation:** Every tool granted to the Director or any Worker MUST be a subset of `toolPolicy.allowedAgentTools`, and neither layer may invoke `harnessOwnedActions`.
   - **Configurable & overridable system prompts (`prompt`):** Each role ships with a strong built-in Glovebox prompt (`builtin://director`, `builtin://worker-retriever`, `builtin://worker-writer`, `builtin://worker-verifier`, `builtin://worker`) that downstream manifests and overlays can extend (`mode: append`) or fully replace (`mode: replace`) via `path`, `inline`, and `variables`.
+
+---
+
+## Transform Execution, Lockfile Integrity & Session Chains (`transform`, `lockCheck`, `sessions`)
+
+### dbt deferral and slim-to-full escalation (`transform`)
+`transform` defaults to dbt execution rooted at `projectDir` (`/workspace`) with slim selection `state:modified+`. When `stateSnapshotId` references a captured production/state snapshot, `defer` and `favorState` (both default `true`) request the dbt CLI behavior of `--defer --favor-state`, resolving unmodified upstream nodes from state while building changed nodes in the sandbox. `excludeTags` removes tagged nodes from slim selection; `keepModifiedExcludedTags` (default `true`) keeps directly modified nodes eligible even when one of their tags is excluded.
+
+`requiresFullTriggers` conservatively escalates a slim run to a full run when correctness cannot be proven from state. The v1alpha1 triggers are `removed_models`, `removed_macros`, `changed_external_sources`, `package_lock_drift`, `vars_drift`, `dbt_version_drift`, and `missing_baseline_coverage`.
+
+### Dependency lockfile checks (`lockCheck`)
+When enabled, `lockCheck` compares configured dependency lockfiles against `baseRef` (default `main`) and either refuses the session (`mode: strict`, the default) or emits a warning (`mode: warn`) when they diverge. The `lock-check` verification gate exposes the result as part of the normal signed receipt flow.
+
+### Sequential session chains (`sessions`)
+`sessions.mode: chain` implements sequential incremental handoff for agent sessions. A session may apply `parentChangePatch` before work begins, then emit `/artifacts/handoff.md` (`handoffPath`), `/artifacts/change.patch` (`changePatchPath`), and `/artifacts/sandbox-check.json` (`sandboxCheckPath`) for the next session. The acceptance bundle records whether sandbox checks passed; `maxChainDepth` bounds how many sequential sessions may be chained. The default `mode: single` disables chain input while retaining explicit artifact emission controls.
 
 ---
 
