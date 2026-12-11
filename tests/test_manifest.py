@@ -433,3 +433,43 @@ def test_new_manifest_models_remain_closed_and_validate_enum_values() -> None:
         VerifyGate.model_validate({"type": "not-a-gate"})
     with pytest.raises(ValidationError):
         SessionsConfig.model_validate({"maxChainDepth": 0})
+
+
+def test_transform_supports_fusion_sqlmesh_fields_and_schema_sync() -> None:
+    fusion = TransformConfig.model_validate(
+        {
+            "engine": "dbt-fusion",
+            "executable": "dbtf",
+            "staticAnalysis": "strict",
+            "deferStateSnapshotId": "baseline-state",
+        }
+    )
+    assert fusion.engine == "dbt-fusion"
+    assert fusion.executable == "dbtf"
+    assert fusion.static_analysis == "strict"
+    assert fusion.defer_state_snapshot_id == "baseline-state"
+
+    sqlmesh = TransformConfig.model_validate(
+        {
+            "engine": "sqlmesh",
+            "executable": "sqlmesh",
+            "gateway": "local",
+            "baselineEnvironment": "stable",
+            "includeUnmodified": True,
+        }
+    )
+    assert sqlmesh.engine == "sqlmesh"
+    assert sqlmesh.gateway == "local"
+    assert sqlmesh.baseline_environment == "stable"
+    assert sqlmesh.include_unmodified is True
+
+    root = Path(__file__).resolve().parents[1]
+    assert (root / "src/glovebox/glovebox.schema.json").read_bytes() == (
+        root / "spec/glovebox.schema.json"
+    ).read_bytes()
+
+
+@pytest.mark.parametrize("executable", ["../dbt", "/usr/bin/dbt", "dbt;echo", ".."])
+def test_transform_rejects_unsafe_executable_override(executable: str) -> None:
+    with pytest.raises(ValidationError, match="safe basename"):
+        TransformConfig.model_validate({"executable": executable})

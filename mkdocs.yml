@@ -75,6 +75,7 @@ nav:
       - Agents & prompts: agents-and-prompts.md
   - Deployments:
       - Compare deployment patterns: deployments/index.md
+      - Transform engines: deployments/transform-engines.md
       - Local DuckDB: deployments/local-duckdb.md
       - Snowflake SPCS: deployments/snowflake-spcs.md
       - AWS S3 & Iceberg: deployments/aws-s3-iceberg.md

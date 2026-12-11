@@ -97,6 +97,7 @@ from glovebox.runtime_loop import (
 )
 from glovebox.sessions import SandboxCheckResult, SessionChainManager, SessionHandoff
 from glovebox.spcs import SpcsConfig, SpcsRenderBundle, render_spcs_bundle
+from glovebox.sqlmesh_handler import SqlmeshHostHandler
 from glovebox.verifiers import (
     ProdDiffResult,
     TableComparison,
@@ -137,6 +138,7 @@ __all__ = [
     "CoverageLedger",
     "DagsterSnapshotCollector",
     "DbtHostHandler",
+    "SqlmeshHostHandler",
     "DbtArtifactsSnapshotCollector",
     "DataEnvelope",
     "ExecutionReceipt",

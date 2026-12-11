@@ -88,3 +88,62 @@ USER root
 ARG DBT_POSTGRES_VERSION=""
 RUN uv pip install --system --no-cache "dbt-postgres${DBT_POSTGRES_VERSION:+==${DBT_POSTGRES_VERSION}}"
 USER glovebox
+
+FROM core AS sqlmesh
+
+USER root
+ARG SQLMESH_VERSION=""
+ARG SQLFLUFF_VERSION=""
+RUN uv pip install --system --no-cache \
+    "sqlmesh${SQLMESH_VERSION:+==${SQLMESH_VERSION}}" \
+    "sqlfluff${SQLFLUFF_VERSION:+==${SQLFLUFF_VERSION}}"
+USER glovebox
+
+FROM sqlmesh AS sqlmesh-bigquery
+
+USER root
+ARG SQLMESH_VERSION=""
+RUN uv pip install --system --no-cache "sqlmesh[bigquery]${SQLMESH_VERSION:+==${SQLMESH_VERSION}}"
+USER glovebox
+
+FROM sqlmesh AS sqlmesh-snowflake
+
+USER root
+ARG SQLMESH_VERSION=""
+RUN uv pip install --system --no-cache "sqlmesh[snowflake]${SQLMESH_VERSION:+==${SQLMESH_VERSION}}"
+USER glovebox
+
+FROM sqlmesh AS sqlmesh-databricks
+
+USER root
+ARG SQLMESH_VERSION=""
+RUN uv pip install --system --no-cache "sqlmesh[databricks]${SQLMESH_VERSION:+==${SQLMESH_VERSION}}"
+USER glovebox
+
+FROM sqlmesh AS sqlmesh-postgres
+
+USER root
+ARG SQLMESH_VERSION=""
+RUN uv pip install --system --no-cache "sqlmesh[postgres]${SQLMESH_VERSION:+==${SQLMESH_VERSION}}"
+USER glovebox
+
+FROM core AS dbt-fusion
+
+USER root
+ARG DBT_FUSION_VERSION=""
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && curl -fsSL https://public.cdn.getdbt.com/fs/install/install.sh -o /tmp/dbt-fusion-install.sh \
+    && mkdir -p /tmp/dbt-fusion-home \
+    && touch /tmp/dbt-fusion-home/.bashrc \
+    && if [ -n "${DBT_FUSION_VERSION}" ]; then \
+         HOME=/tmp/dbt-fusion-home sh /tmp/dbt-fusion-install.sh --prefix /usr/local --version "${DBT_FUSION_VERSION}"; \
+       else \
+         HOME=/tmp/dbt-fusion-home sh /tmp/dbt-fusion-install.sh --prefix /usr/local; \
+       fi \
+    && chmod 0755 /usr/local/bin/dbt \
+    && rm -rf /tmp/dbt-fusion-home /tmp/dbt-fusion-install.sh \
+    && apt-get purge -y curl \
+    && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/*
+USER glovebox

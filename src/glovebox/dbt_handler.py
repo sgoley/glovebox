@@ -57,20 +57,21 @@ class DbtHostHandler:
         if command not in {"build", "run", "compile"}:
             raise ValueError("command must be one of: build, run, compile")
         argv = self._build_argv(command, arguments)
-        return self._execute("run_transform", argv)
+        return self._execute("run_transform", argv, arguments)
 
     def run_tests(self, arguments: Mapping[str, Any]) -> ToolResult:
         if "command" in arguments and self._token(arguments["command"], "command") != "test":
             raise ValueError("run_tests only supports the dbt test command")
         argv = self._build_argv("test", arguments)
-        return self._execute("run_tests", argv)
+        return self._execute("run_tests", argv, arguments)
 
     def diff_schema(self, arguments: Mapping[str, Any]) -> ToolResult:
+        self._static_analysis(arguments)
         if "command" in arguments and self._token(arguments["command"], "command") != "ls":
             raise ValueError("diff_schema only supports the dbt ls command")
         project_dir = self._project_dir()
         state_dir = self._state_dir(arguments)
-        argv = [self.dbt_executable, "ls", "--output", "json", "--project-dir", str(project_dir)]
+        argv = [self._executable(), "ls", "--output", "json", "--project-dir", str(project_dir)]
         argv.extend(self._state_args(state_dir, arguments))
         argv.extend(self._selector_args(arguments))
         argv.extend(self._exclude_args(arguments))
@@ -80,7 +81,7 @@ class DbtHostHandler:
             argv.extend(["--target", self._token(target, "target")])
 
         try:
-            completed = self._run(argv, project_dir)
+            completed = self._run(argv, project_dir, arguments)
         except OSError as exc:
             return self._failure("diff_schema", argv, str(exc))
         current_path = project_dir / "target" / "manifest.json"
@@ -127,8 +128,22 @@ class DbtHostHandler:
     def _build_argv(self, command: str, arguments: Mapping[str, Any]) -> list[str]:
         project_dir = self._project_dir()
         state_dir = self._state_dir(arguments)
-        argv = [self.dbt_executable, command, "--project-dir", str(project_dir)]
+        static_analysis = self._static_analysis(arguments)
+        argv = [self._executable(), command, "--project-dir", str(project_dir)]
         argv.extend(self._state_args(state_dir, arguments))
+        if self._is_fusion() and static_analysis is not None and command in {
+            "build",
+            "run",
+            "compile",
+            "test",
+        }:
+            argv.extend(["--static-analysis", static_analysis])
+        defer_state_dir = self._defer_state_dir() if self._is_fusion() else None
+        defer = arguments.get("defer", self.transform.defer if self.transform else False)
+        if not isinstance(defer, bool):
+            raise ValueError("defer must be a boolean")
+        if defer and defer_state_dir is not None and defer_state_dir != state_dir:
+            argv.extend(["--defer-state", str(defer_state_dir)])
         argv.extend(self._selector_args(arguments))
         argv.extend(self._exclude_args(arguments))
         argv.extend(self._vars_args(arguments))
@@ -141,6 +156,27 @@ class DbtHostHandler:
         if full_refresh and command in {"run", "build"}:
             argv.append("--full-refresh")
         return argv
+
+    def _is_fusion(self) -> bool:
+        if self.transform is not None:
+            return self.transform.engine == "dbt-fusion"
+        features = self.manifest.runtime.features if self.manifest.runtime else []
+        return "dbt-fusion" in features
+
+    def _executable(self) -> str:
+        if self.dbt_executable == "dbt" and self.transform and self.transform.executable:
+            return self.transform.executable
+        return self.dbt_executable
+
+    def _static_analysis(self, arguments: Mapping[str, Any]) -> str | None:
+        value = arguments.get("static_analysis")
+        if value is None and self._is_fusion():
+            value = (self.transform.static_analysis if self.transform else None) or "baseline"
+        if value is not None:
+            value = self._token(value, "static_analysis")
+            if value not in {"baseline", "strict", "off"}:
+                raise ValueError("static_analysis must be baseline, strict, or off")
+        return value
 
     def _project_dir(self) -> Path:
         configured = self.transform.project_dir if self.transform else "/workspace"
@@ -184,6 +220,13 @@ class DbtHostHandler:
         if snapshot is None:
             raise ValueError(f"Unknown dbt state snapshot: {snapshot_id}")
         return snapshot
+
+    def _defer_state_dir(self) -> Path | None:
+        snapshot_id = self.transform.defer_state_snapshot_id if self.transform else None
+        if not snapshot_id:
+            return None
+        candidate = self._snapshot_mount(self._snapshot(snapshot_id))
+        return candidate if candidate.is_dir() else None
 
     def _snapshot_mount(self, snapshot: UpstreamSnapshot) -> Path:
         mount = Path(snapshot.mount_path)
@@ -279,13 +322,31 @@ class DbtHostHandler:
         )
         return [self._token(item, label) for item in values]
 
-    def _run(self, argv: list[str], project_dir: Path) -> subprocess.CompletedProcess[str]:
+    def _run(
+        self,
+        argv: list[str],
+        project_dir: Path,
+        arguments: Mapping[str, Any] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         environment = dict(os.environ)
         target_namespace = getattr(self.engine_adapter, "target_namespace", None)
         environment["GLOVEBOX_RUN_ID"] = self.run_id
         environment["GLOVEBOX_TARGET_NAMESPACE"] = str(
             target_namespace or self.profile.target_namespace or ""
         )
+        if self._is_fusion():
+            values = arguments or {}
+            state_dir = self._state_dir(values)
+            defer_state_dir = self._defer_state_dir()
+            defer = values.get("defer", self.transform.defer if self.transform else False)
+            if not isinstance(defer, bool):
+                raise ValueError("defer must be a boolean")
+            environment["DBT_ENGINE_PROJECT_DIR"] = str(project_dir)
+            if state_dir is not None:
+                environment["DBT_ENGINE_STATE"] = str(state_dir)
+            environment["DBT_ENGINE_DEFER"] = "true" if defer else "false"
+            if defer_state_dir is not None:
+                environment["DBT_ENGINE_DEFER_STATE"] = str(defer_state_dir)
         return self.runner(
             argv,
             cwd=str(project_dir),
@@ -295,10 +356,12 @@ class DbtHostHandler:
             check=False,
         )
 
-    def _execute(self, tool_name: str, argv: list[str]) -> ToolResult:
+    def _execute(
+        self, tool_name: str, argv: list[str], arguments: Mapping[str, Any] | None = None
+    ) -> ToolResult:
         project_dir = self._project_dir()
         try:
-            completed = self._run(argv, project_dir)
+            completed = self._run(argv, project_dir, arguments)
         except OSError as exc:
             return self._failure(tool_name, argv, str(exc))
         node_results, cost_summary, artifact_paths = self._execution_artifacts(project_dir)

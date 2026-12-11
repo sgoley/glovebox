@@ -15,6 +15,7 @@ The `glovebox.yaml` file is a closed `v1alpha1` document. The normative JSON Sch
 | `data` | object | No | Schema source, seeding strategy, fixtures, and PII policy. |
 | `shims` | object | No | Orchestrator, storage, and HTTP replay shim configuration. |
 | `upstreamSnapshots` | object array | No | Bounded, redacted upstream context to collect before launch. |
+| `transform` | object | No | Transform engine selection, state deferral, SQLMesh environment, and slim-selection policy. |
 | `toolPolicy` | object | No | Harness and governed-tool boundary, output handling, and receipts. |
 | `agents` | object | No | Single-agent or Director/Worker configuration. |
 | `defaultProfile` | string | No | Profile selected when a command does not receive `--profile`. |
@@ -28,7 +29,7 @@ Unless noted, nested objects are closed (`additionalProperties: false`). List fi
 | Field | Type | Constraint or default |
 | --- | --- | --- |
 | `runtime.base` | string | Optional OCI image reference. |
-| `runtime.features` | string array | Optional feature names such as `dbt-core`, `dbt-bigquery`, or `sqlfluff`. |
+| `runtime.features` | string array | Optional feature names such as `dbt-core`, `dbt-fusion`, `sqlmesh`, `dbt-bigquery`, or `sqlfluff`. |
 | `runtime.mounts.workspace` | string | Default `/workspace`. |
 | `runtime.mounts.fixtures` | string | Default `/fixtures`. |
 | `runtime.mounts.state` | string | Default `/state`. |
@@ -75,6 +76,30 @@ Unless noted, nested objects are closed (`additionalProperties: false`). List fi
 | `upstreamSnapshots[].maxItems` | integer | Optional positive maximum record count. |
 | `upstreamSnapshots[].redactFields` | string array | Fields removed or masked by the trusted collector. |
 | `upstreamSnapshots[].config` | object | Arbitrary source-specific collector configuration. |
+
+## Transform execution
+
+`transform` is a closed object. It selects the transformation engine and the state or environment semantics used by governed execution. Engine-specific fields are still declared in the same manifest object; hosts must reject combinations their executor cannot enforce.
+
+| Field | Type | Constraint or default |
+| --- | --- | --- |
+| `transform.engine` | string | `dbt` (default), `dbt-fusion`, `sqlmesh`, `sql`, or `custom`. |
+| `transform.projectDir` | string | Transform project root; default `/workspace`. |
+| `transform.executable` | string | Optional safe executable basename resolved by the host image, such as `dbt`, `dbtf`, or `sqlmesh`; paths and shell fragments are not part of the contract. |
+| `transform.stateSnapshotId` | string | Optional upstream snapshot ID containing the pinned dbt state/manifest used for selection or comparison. |
+| `transform.deferStateSnapshotId` | string | Optional upstream snapshot ID supplying dbt Fusion `--defer-state`; distinct from the general state snapshot when an executor needs both. |
+| `transform.defer` | boolean | Default `true`; request state deferral for unmodified upstream nodes when supported. |
+| `transform.favorState` | boolean | Default `true`; prefer deferred state relations when resolving unmodified upstream nodes. |
+| `transform.staticAnalysis` | string | Optional dbt Fusion analysis mode: `baseline`, `strict`, or `off`. `strict` performs pre-warehouse semantic validation before execution. |
+| `transform.selection` | string | Slim selection expression; default `state:modified+`. |
+| `transform.excludeTags` | string array | Tags removed from slim selection; default `[]`. |
+| `transform.keepModifiedExcludedTags` | boolean | Default `true`; directly modified nodes remain eligible even when one of their tags is excluded. |
+| `transform.requiresFullTriggers` | trigger array | Conservative slim-to-full escalation triggers: `removed_models`, `removed_macros`, `changed_external_sources`, `package_lock_drift`, `vars_drift`, `dbt_version_drift`, or `missing_baseline_coverage`; defaults to all listed triggers. |
+| `transform.gateway` | string | Optional SQLMesh gateway name. |
+| `transform.baselineEnvironment` | string | SQLMesh baseline Virtual Data Environment used for comparison; default `prod`. It is never a writable sandbox target. |
+| `transform.includeUnmodified` | boolean | Default `false`; controls SQLMesh `--include-unmodified` behavior for unchanged models. |
+
+For dbt Core and dbt Fusion, `defer` and `favorState` describe slim deferral against pinned state. Fusion executors can use `deferStateSnapshotId` to make the `--defer-state` artifact explicit and record `staticAnalysis` in the execution receipt. For SQLMesh, Glovebox fails closed if a plan or run attempts to target `prod` or the configured `baselineEnvironment`; the host must target an isolated non-production environment instead.
 
 ## Tool policy
 
@@ -183,12 +208,20 @@ SPCS settings are rejected on non-Snowflake profiles, and `auth: spcs-oauth` is 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `name` | string | Optional gate label. |
-| `type` | string | `sqlfluff`, `dbt-test`, `pytest`, `idempotency`, `data-diff`, `schema-contract`, `cost-gate`, or `command`. |
+| `type` | string | `sqlfluff`, `dbt-test`, `dbt-dry-run`, `sqlmesh-plan`, `sqlmesh-test`, `sqlmesh-audit`, `pytest`, `idempotency`, `data-diff`, `prod-diff`, `schema-contract`, `cost-gate`, `lock-check`, or `command`. |
 | `command` | string | Optional command used by command-style verifier. |
 | `against` | string | Optional comparison target. |
 | `failOnSchemaBreak` | boolean | Optional schema-break policy. |
 | `maxBytesDeltaPct` | number | Optional non-negative cost-delta threshold. |
 | `config` | object | Arbitrary gate-specific options. |
+
+The SQLMesh gates are engine-specific evidence producers:
+
+| Gate | Meaning |
+| --- | --- |
+| `sqlmesh-plan` | Validates a SQLMesh plan for an isolated non-production environment and records the gateway, target environment, baseline environment, and unmodified-model policy in its receipt. |
+| `sqlmesh-test` | Executes SQLMesh unit tests for the selected project or model slice. |
+| `sqlmesh-audit` | Evaluates SQLMesh model audits that gate release evidence after a plan is applied. |
 
 The current CLI's `verify` command is a placeholder. Gate definitions are accepted as configuration, but execution and receipt production require a host verifier integration.
 

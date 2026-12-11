@@ -22,6 +22,8 @@ dependencies = [
 # Adapter/scaffold extras stay empty so the core image remains slim; host-side
 # integrations can depend on them as stable feature names without adding core deps.
 dbt = []
+dbt-fusion = []
+sqlmesh = []
 airflow = []
 dagster = []
 prefect = []

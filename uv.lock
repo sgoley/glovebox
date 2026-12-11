@@ -257,7 +257,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "sqlglot", specifier = ">=25.0" },
 ]
-provides-extras = ["dbt", "airflow", "dagster", "prefect", "bigquery", "snowflake", "databricks", "postgres"]
+provides-extras = ["dbt", "dbt-fusion", "sqlmesh", "airflow", "dagster", "prefect", "bigquery", "snowflake", "databricks", "postgres"]
 
 [package.metadata.requires-dev]
 dev = [

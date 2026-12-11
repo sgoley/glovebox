@@ -156,7 +156,35 @@ class HostBroker:
             "checkpoint_restore": self._checkpoint_restore,
         }
         runtime_features = self.manifest.runtime.features if self.manifest.runtime else []
-        if self.manifest.transform is not None or "dbt-core" in runtime_features:
+        if self.manifest.transform is not None:
+            transform_engine = self.manifest.transform.engine
+        else:
+            features = set(runtime_features)
+            transform_engine = (
+                "sqlmesh"
+                if "sqlmesh" in features
+                else "dbt-fusion"
+                if "dbt-fusion" in features
+                else "dbt"
+                if "dbt-core" in features
+                else None
+            )
+        if transform_engine == "sqlmesh":
+            from glovebox.sqlmesh_handler import SqlmeshHostHandler
+
+            sqlmesh_handler = SqlmeshHostHandler(
+                self.manifest,
+                self.profile,
+                workspace_dir=self.workspace_dir,
+                fixtures_dir=self.fixtures_dir,
+                artifacts_dir=self.artifacts_dir,
+                run_id=self.run_id,
+                engine_adapter=self.engine_adapter,
+            )
+            for name in ("run_transform", "run_tests", "diff_schema", "diff_data"):
+                if name not in self._handlers:
+                    builtins[name] = getattr(sqlmesh_handler, name)
+        elif transform_engine in {"dbt", "dbt-fusion"}:
             from glovebox.dbt_handler import DbtHostHandler
 
             dbt_handler = DbtHostHandler(
@@ -566,8 +594,8 @@ class HostBroker:
     def _receipt_gate_type(self, tool_name: str) -> str:
         candidates = {
             "lint_sql": {"sqlfluff", "lint_sql"},
-            "run_transform": {"dbt-dry-run", "run_transform"},
-            "run_tests": {"pytest", "dbt-test", "run_tests"},
+            "run_transform": {"dbt-dry-run", "sqlmesh-plan", "run_transform"},
+            "run_tests": {"pytest", "dbt-test", "sqlmesh-test", "sqlmesh-audit", "run_tests"},
             "diff_schema": {"schema-contract", "diff_schema"},
             "diff_data": {"data-diff", "prod-diff", "diff_data"},
         }[tool_name]

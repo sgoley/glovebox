@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from datetime import datetime
 from importlib.resources import files
@@ -11,7 +12,14 @@ from urllib.parse import unquote, urlparse
 
 import yaml
 from jsonschema import Draft202012Validator
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 NAME_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,62}$"
 
@@ -251,7 +259,15 @@ class PinConfig(GloveboxModel):
 
 
 class TransformConfig(GloveboxModel):
-    engine: Literal["dbt", "sqlmesh", "sql", "custom"] = "dbt"
+    engine: Literal["dbt", "dbt-fusion", "sqlmesh", "sql", "custom"] = "dbt"
+    executable: str | None = None
+    static_analysis: Literal["baseline", "strict", "off"] | None = Field(
+        default=None, alias="staticAnalysis"
+    )
+    defer_state_snapshot_id: str | None = Field(default=None, alias="deferStateSnapshotId")
+    gateway: str | None = None
+    baseline_environment: str = Field(default="prod", alias="baselineEnvironment")
+    include_unmodified: bool = Field(default=False, alias="includeUnmodified")
     project_dir: str = Field(default="/workspace", alias="projectDir")
     state_snapshot_id: str | None = Field(default=None, alias="stateSnapshotId")
     defer: bool = True
@@ -281,6 +297,15 @@ class TransformConfig(GloveboxModel):
         ],
         alias="requiresFullTriggers",
     )
+
+    @field_validator("executable")
+    @classmethod
+    def safe_executable_basename(cls, value: str | None) -> str | None:
+        if value is not None and (
+            value in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9._-]+", value)
+        ):
+            raise ValueError("executable must be a safe basename")
+        return value
 
 
 class LockCheckConfig(GloveboxModel):
@@ -430,6 +455,9 @@ class VerifyGate(GloveboxModel):
         "sqlfluff",
         "dbt-test",
         "dbt-dry-run",
+        "sqlmesh-plan",
+        "sqlmesh-test",
+        "sqlmesh-audit",
         "pytest",
         "idempotency",
         "data-diff",

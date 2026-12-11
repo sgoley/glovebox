@@ -29,6 +29,12 @@ jobs:
           - dbt-snowflake
           - dbt-databricks
           - dbt-postgres
+          - sqlmesh
+          - sqlmesh-bigquery
+          - sqlmesh-snowflake
+          - sqlmesh-databricks
+          - sqlmesh-postgres
+          - dbt-fusion
     steps:
       - name: Check out repository
         uses: actions/checkout@v4

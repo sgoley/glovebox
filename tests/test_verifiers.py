@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import duckdb
+import pytest
 
 from glovebox.manifest import GloveboxManifest, ProfileConfig, VerifyGate
 from glovebox.protocols.verifier import VerificationStatus
@@ -167,6 +168,114 @@ def test_dbt_dry_run_plans_compiled_sql(tmp_path: Path) -> None:
     )
     assert result.status == VerificationStatus.PASSED
     assert seen == ["select 1"]
+
+
+def test_dbt_fusion_dry_run_and_test_use_static_analysis_and_defer_state(tmp_path: Path) -> None:
+    calls = []
+    manifest = make_manifest(
+        [
+            {"type": "dbt-dry-run"},
+            {"type": "dbt-test"},
+        ],
+        transform={
+            "engine": "dbt-fusion",
+            "executable": "dbtf",
+            "projectDir": ".",
+            "deferStateSnapshotId": "baseline-state",
+        },
+        upstreamSnapshots=[
+            {
+                "id": "baseline-state",
+                "source": "dbt-artifacts",
+                "mountPath": "/fixtures/state",
+            }
+        ],
+    )
+
+    def runner(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    dry_run = run_verify_gate(
+        manifest.verify[0], manifest=manifest, workspace_dir=tmp_path, subprocess_runner=runner
+    )
+    dbt_test = run_verify_gate(
+        manifest.verify[1], manifest=manifest, workspace_dir=tmp_path, subprocess_runner=runner
+    )
+    assert dry_run.status == VerificationStatus.PASSED
+    assert dbt_test.status == VerificationStatus.PASSED
+    assert calls[0][:2] == ["dbtf", "compile"]
+    assert calls[0][calls[0].index("--static-analysis") + 1] == "strict"
+    assert calls[1][:2] == ["dbtf", "test"]
+    assert calls[1][calls[1].index("--static-analysis") + 1] == "baseline"
+    assert "--defer-state" in calls[0]
+    assert calls[0][calls[0].index("--defer-state") + 1] == "/fixtures/state"
+    assert "--defer-state" in calls[1]
+
+
+def test_sqlmesh_gates_emit_signed_receipts_and_node_results(tmp_path: Path) -> None:
+    manifest = make_manifest(
+        [
+            {"type": "sqlmesh-plan", "config": {"environment": "sandbox_change"}},
+            {"type": "sqlmesh-test", "selector": "test_alpha"},
+            {
+                "type": "sqlmesh-audit",
+                "config": {"start": "2026-10-01", "end": "2026-10-02", "model": "model_a"},
+            },
+        ],
+        transform={
+            "engine": "sqlmesh",
+            "projectDir": ".",
+            "gateway": "local",
+            "baselineEnvironment": "prod",
+        },
+    )
+    calls = []
+
+    def runner(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=0, stdout="model_alpha ... PASS", stderr="")
+
+    bundle, results = run_verification_suite(
+        manifest,
+        workspace_dir=tmp_path,
+        subprocess_runner=runner,
+        signing_key="sqlmesh-verification-key",
+    )
+    assert all(result.status == VerificationStatus.PASSED for result in results)
+    assert calls[0][-4:] == ["plan", "sandbox_change", "--no-auto-apply", "--no-prompts"]
+    assert calls[1][-2:] == ["-k", "test_alpha"]
+    assert calls[2][-6:] == ["--start", "2026-10-01", "--end", "2026-10-02", "--model", "model_a"]
+    assert verify_bundle(
+        bundle,
+        secret_key="sqlmesh-verification-key",
+        required_gates=["sqlmesh-plan", "sqlmesh-test", "sqlmesh-audit"],
+    ).passed
+    assert {receipt.gate_type for receipt in bundle.receipts} == {
+        "sqlmesh-plan",
+        "sqlmesh-test",
+        "sqlmesh-audit",
+    }
+    assert bundle.node_results["sqlmesh:unit_tests"] == "pass"
+    assert bundle.node_results["sqlmesh:audits"] == "pass"
+
+
+@pytest.mark.parametrize("environment", ["prod", "PRODUCTION"])
+def test_sqlmesh_verification_plan_refuses_protected_target(
+    tmp_path: Path, environment: str
+) -> None:
+    manifest = make_manifest(
+        [{"type": "sqlmesh-plan", "config": {"environment": environment}}],
+        transform={"engine": "sqlmesh", "projectDir": "."},
+    )
+    result = run_verify_gate(
+        manifest.verify[0],
+        manifest=manifest,
+        workspace_dir=tmp_path,
+        subprocess_runner=lambda *_args, **_kwargs: pytest.fail("unsafe plan was executed"),
+    )
+    assert result.status == VerificationStatus.ERROR
+    assert "protected environment" in result.message
 
 
 def test_cost_gate_enforces_total_and_delta_limits() -> None:

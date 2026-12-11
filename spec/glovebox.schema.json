@@ -559,9 +559,23 @@
       "properties": {
         "engine": {
           "type": "string",
-          "enum": ["dbt", "sqlmesh", "sql", "custom"],
+          "enum": ["dbt", "dbt-fusion", "sqlmesh", "sql", "custom"],
           "default": "dbt"
         },
+        "executable": {
+          "type": ["string", "null"],
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "description": "Optional executable basename override."
+        },
+        "staticAnalysis": {
+          "type": ["string", "null"],
+          "enum": ["baseline", "strict", "off", null],
+          "description": "dbt Fusion static analysis mode."
+        },
+        "deferStateSnapshotId": { "type": ["string", "null"] },
+        "gateway": { "type": ["string", "null"] },
+        "baselineEnvironment": { "type": "string", "default": "prod" },
+        "includeUnmodified": { "type": "boolean", "default": false },
         "projectDir": { "type": "string", "default": "/workspace" },
         "stateSnapshotId": { "type": "string" },
         "defer": { "type": "boolean", "default": true },
@@ -663,6 +677,9 @@
               "sqlfluff",
               "dbt-test",
               "dbt-dry-run",
+              "sqlmesh-plan",
+              "sqlmesh-test",
+              "sqlmesh-audit",
               "pytest",
               "idempotency",
               "data-diff",

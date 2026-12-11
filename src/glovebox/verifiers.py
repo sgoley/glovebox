@@ -331,14 +331,19 @@ def _get_config(gate: VerifyGate) -> dict[str, Any]:
     return dict(gate.config or {})
 
 
-def _dbt_command(
+def _build_dbt_command(
     gate: VerifyGate,
     manifest: GloveboxManifest | None,
     workspace_dir: Path,
     config: dict[str, Any],
+    *,
+    command_name: str = "test",
 ) -> list[str]:
     transform = manifest.transform if manifest and manifest.transform else TransformConfig()
-    command = [str(config.get("dbt", "dbt")), "test"]
+    executable = transform.executable or str(config.get("dbt", "dbt"))
+    if transform.executable and not re.fullmatch(r"[A-Za-z0-9._-]+", transform.executable):
+        raise ValueError("transform executable must be a safe basename")
+    command = [executable, command_name]
     project_dir = config.get("project_dir", config.get("projectDir", transform.project_dir))
     if project_dir:
         command.extend(["--project-dir", str(project_dir)])
@@ -362,8 +367,148 @@ def _dbt_command(
         if not state_path.is_absolute():
             state_path = workspace_dir / state_path
         command.extend(["--state", str(state_path)])
+    if transform.engine == "dbt-fusion":
+        static_analysis = config.get("static_analysis")
+        if static_analysis is None:
+            static_analysis = (
+                "strict"
+                if gate.type == "dbt-dry-run"
+                else transform.static_analysis or "baseline"
+            )
+        if static_analysis not in {"baseline", "strict", "off"}:
+            raise ValueError("static_analysis must be baseline, strict, or off")
+        command.extend(["--static-analysis", str(static_analysis)])
+        if transform.defer_state_snapshot_id:
+            snapshot = next(
+                (
+                    item
+                    for item in (manifest.upstream_snapshots if manifest else [])
+                    if item.id == transform.defer_state_snapshot_id
+                ),
+                None,
+            )
+            if snapshot is None:
+                raise ValueError(
+                    f"Unknown dbt defer state snapshot: {transform.defer_state_snapshot_id}"
+                )
+            defer_state = config.get("defer_state_path", snapshot.mount_path)
+            defer_state_path = Path(str(defer_state))
+            if not defer_state_path.is_absolute():
+                defer_state_path = workspace_dir / defer_state_path
+            command.extend(["--defer-state", str(defer_state_path)])
     command.extend(map(str, config.get("args", [])))
     return command
+
+
+_dbt_command = _build_dbt_command
+
+
+_SQLMESH_FORBIDDEN = frozenset({";", "|", "&", "$", "`", "\n", "\r", "(", ")", "<", ">", "\x00"})
+
+
+def _sqlmesh_token(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{label} must be a non-empty string")
+    if value.startswith("-") or any(character in _SQLMESH_FORBIDDEN for character in value):
+        raise ValueError(f"unsafe {label} token")
+    if any(ord(character) < 32 or ord(character) == 127 for character in value):
+        raise ValueError(f"unsafe {label} token")
+    return value
+
+
+def _sqlmesh_project_dir(
+    root: Path, transform: TransformConfig, config: Mapping[str, Any]
+) -> Path:
+    configured = config.get("project_dir", config.get("projectDir", transform.project_dir))
+    path = Path(str(configured))
+    if path.is_absolute() and (path == Path("/workspace") or Path("/workspace") in path.parents):
+        path = root / path.relative_to("/workspace")
+    elif not path.is_absolute():
+        path = root / path
+    resolved = path.resolve()
+    try:
+        resolved.relative_to(root.resolve())
+    except ValueError as exc:
+        raise ValueError("transform project_dir must resolve inside workspace_dir") from exc
+    return resolved
+
+
+def _build_sqlmesh_command(
+    gate: VerifyGate,
+    manifest: GloveboxManifest | None,
+    profile: Profile | None,
+    root: Path,
+    config: dict[str, Any],
+) -> tuple[list[str], dict[str, str]]:
+    transform = (
+        manifest.transform
+        if manifest and manifest.transform
+        else TransformConfig(engine="sqlmesh")
+    )
+    executable = transform.executable or str(config.get("sqlmesh", "sqlmesh"))
+    project_dir = _sqlmesh_project_dir(root, transform, config)
+    command = [executable, "-p", str(project_dir)]
+    gateway = config.get("gateway", transform.gateway)
+    if gateway is not None:
+        command.extend(["--gateway", _sqlmesh_token(gateway, "gateway")])
+    node_results: dict[str, str] = {}
+    if gate.type == "sqlmesh-plan":
+        target = config.get(
+            "environment",
+            config.get("target_environment", config.get("targetEnvironment")),
+        )
+        if target is None:
+            target = (
+                profile.target_namespace
+                if profile and profile.target_namespace
+                else "_sandbox_verify"
+            )
+        target = _sqlmesh_token(target, "environment")
+        baseline = _sqlmesh_token(transform.baseline_environment, "baseline_environment")
+        if target.lower() in {"prod", "production", baseline.lower()}:
+            raise ValueError(
+                f"refusing SQLMesh verification plan for protected environment: {target}"
+            )
+        command.extend(["plan", target, "--no-auto-apply", "--no-prompts"])
+        node_results["sqlmesh:plan"] = "pass"
+    elif gate.type == "sqlmesh-test":
+        command.append("test")
+        pattern = config.get("pattern", gate.selector)
+        if pattern is not None:
+            command.extend(["-k", _sqlmesh_token(pattern, "pattern")])
+        node_results["sqlmesh:unit_tests"] = "pass"
+    elif gate.type == "sqlmesh-audit":
+        command.append("audit")
+        for option, key in (("--start", "start"), ("--end", "end"), ("--model", "model")):
+            value = config.get(key)
+            if value is not None:
+                command.extend([option, _sqlmesh_token(value, key)])
+        node_results["sqlmesh:audits"] = "pass"
+    else:
+        raise ValueError(f"unsupported SQLMesh verification gate: {gate.type}")
+    return command, node_results
+
+
+def _sqlmesh_line_results(output: str, category: str) -> dict[str, str]:
+    results: dict[str, str] = {}
+    pattern = re.compile(
+        r"(?:^|\s)(?P<name>[A-Za-z0-9_.:-]+)(?:\s+|\s*\.\.\.\s*)"
+        r"(?P<status>PASS|PASSED|WARN|WARNING|FAIL|FAILED|ERROR)(?:\s|$)",
+        re.IGNORECASE,
+    )
+    for line in output.splitlines():
+        match = pattern.search(line.strip())
+        if match:
+            status = match.group("status").lower()
+            result = (
+                "pass"
+                if status in {"pass", "passed"}
+                else "warn"
+                if status in {"warn", "warning"}
+                else "fail"
+            )
+            results[f"sqlmesh:{category}:{match.group('name')}"] = result
+    return results
 
 
 def _parse_run_results(path: Path) -> tuple[dict[str, str], list[str]]:
@@ -556,7 +701,7 @@ def run_verify_gate(
             }
             details = dict(cost_summary)
         elif gate.type == "dbt-test":
-            command = _dbt_command(gate, manifest, root, config)
+            command = _build_dbt_command(gate, manifest, root, config, command_name="test")
             code, stdout, stderr = _completed(command, subprocess_runner, root)
             output = stdout + "\n" + stderr
             artifacts = Path(
@@ -654,14 +799,20 @@ def run_verify_gate(
                 details = {"plans": plans}
             else:
                 command_value = config.get("dry_run_command", config.get("command", gate.command))
-                if not command_value:
+                if command_value:
+                    command, shell = _command_value(
+                        command_value, shell=bool(config.get("shell", False))
+                    )
+                    rendered = " ".join(command) if isinstance(command, list) else str(command)
+                    if "dbt build" in rendered and "--empty" in rendered:
+                        raise ValueError("dbt build --empty is not supported for dry-run planning")
+                elif manifest and manifest.transform and manifest.transform.engine == "dbt-fusion":
+                    command = _build_dbt_command(
+                        gate, manifest, root, config, command_name="compile"
+                    )
+                    shell = False
+                else:
                     raise ValueError("dbt-dry-run requires a planner callback or dry_run_command")
-                command, shell = _command_value(
-                    command_value, shell=bool(config.get("shell", False))
-                )
-                rendered = " ".join(command) if isinstance(command, list) else str(command)
-                if "dbt build" in rendered and "--empty" in rendered:
-                    raise ValueError("dbt build --empty is not supported for dry-run planning")
                 code, stdout, stderr = _completed(command, subprocess_runner, root, shell=shell)
                 passed = code == 0
                 message = f"dry-run planner exited {code}"
@@ -671,6 +822,26 @@ def run_verify_gate(
                     "stderr": stderr,
                     "exit_code": code,
                 }
+        elif gate.type in {"sqlmesh-plan", "sqlmesh-test", "sqlmesh-audit"}:
+            command, node_results = _build_sqlmesh_command(gate, manifest, profile, root, config)
+            code, stdout, stderr = _completed(command, subprocess_runner, root)
+            category = {
+                "sqlmesh-plan": "plan",
+                "sqlmesh-test": "unit_tests",
+                "sqlmesh-audit": "audits",
+            }[gate.type]
+            output = f"{stdout}\n{stderr}"
+            node_results[f"sqlmesh:{category}"] = "pass" if code == 0 else "fail"
+            node_results.update(_sqlmesh_line_results(output, category))
+            passed = code == 0 and all(value != "fail" for value in node_results.values())
+            message = f"{gate.type} exited {code}"
+            details = {
+                "command": command,
+                "stdout": stdout,
+                "stderr": stderr,
+                "exit_code": code,
+                "node_results": node_results,
+            }
         elif gate.type == "sqlfluff":
             command_value = gate.command or config.get("command")
             command = [str(config.get("sqlfluff", "sqlfluff")), "lint"]

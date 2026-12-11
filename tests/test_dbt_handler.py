@@ -122,6 +122,87 @@ def test_argv_environment_and_result_statuses(tmp_path: Path) -> None:
     }
 
 
+def test_dbt_fusion_static_analysis_defer_state_and_engine_environment(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    project = workspace / "analytics"
+    project.mkdir(parents=True)
+    fixtures = tmp_path / "fixtures"
+    (fixtures / "state").mkdir(parents=True)
+    (fixtures / "defer-state").mkdir(parents=True)
+    data = manifest_data(
+        transform={
+            "engine": "dbt-fusion",
+            "projectDir": "/workspace/analytics",
+            "stateSnapshotId": "dbt-state",
+            "deferStateSnapshotId": "dbt-defer-state",
+            "staticAnalysis": "strict",
+            "defer": True,
+        }
+    )
+    data["upstreamSnapshots"].append(
+        {
+            "id": "dbt-defer-state",
+            "source": "dbt-artifacts",
+            "mountPath": "/fixtures/defer-state",
+            "artifacts": ["manifest.json"],
+        }
+    )
+    manifest = GloveboxManifest.model_validate(data)
+    calls = {}
+
+    def runner(argv, **kwargs):
+        calls["argv"] = argv
+        calls["kwargs"] = kwargs
+        return subprocess.CompletedProcess(argv, 0, "ok", "")
+
+    handler = DbtHostHandler(
+        manifest,
+        manifest.profiles["local"],
+        workspace_dir=workspace,
+        fixtures_dir=fixtures,
+        runner=runner,
+    )
+    result = handler.run_transform({})
+    argv = calls["argv"]
+    env = calls["kwargs"]["env"]
+    assert result.success is True
+    assert argv[0] == "dbt"
+    assert "--static-analysis" in argv and argv[argv.index("--static-analysis") + 1] == "strict"
+    assert "--defer-state" in argv
+    assert argv[argv.index("--defer-state") + 1] == str(fixtures / "defer-state")
+    assert env["DBT_ENGINE_PROJECT_DIR"] == str(project)
+    assert env["DBT_ENGINE_STATE"] == str(fixtures / "state")
+    assert env["DBT_ENGINE_DEFER"] == "true"
+    assert env["DBT_ENGINE_DEFER_STATE"] == str(fixtures / "defer-state")
+
+
+def test_dbt_fusion_executable_override_and_nonfusion_static_validation(tmp_path: Path) -> None:
+    fusion = loaded_manifest(
+        transform={"engine": "dbt-fusion", "projectDir": "/workspace", "executable": "dbtf"}
+    )
+    captured = []
+    handler = DbtHostHandler(
+        fusion,
+        fusion.profiles["local"],
+        workspace_dir=tmp_path,
+        runner=lambda argv, **_kwargs: captured.append(argv)
+        or subprocess.CompletedProcess(argv, 0, "", ""),
+    )
+    handler.run_tests({})
+    assert captured[0][0] == "dbtf"
+    assert captured[0][captured[0].index("--static-analysis") + 1] == "baseline"
+
+    core = loaded_manifest(transform={"projectDir": "/workspace"})
+    core_handler = DbtHostHandler(
+        core,
+        core.profiles["local"],
+        workspace_dir=tmp_path,
+        runner=lambda *_args, **_kwargs: pytest.fail("invalid static analysis ran"),
+    )
+    with pytest.raises(ValueError, match="static_analysis"):
+        core_handler.run_transform({"static_analysis": "unsafe"})
+
+
 def test_broker_registers_dbt_handler_and_writes_signed_node_receipt(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -300,7 +381,12 @@ def test_diff_schema_compares_fixture_baseline_to_workspace_manifest(tmp_path: P
 
 @pytest.mark.parametrize(
     "manifest_kwargs",
-    [{"transform": {"projectDir": "/workspace"}}, {"features": ["dbt-core"]}],
+    [
+        {"transform": {"projectDir": "/workspace"}},
+        {"transform": {"engine": "dbt-fusion", "projectDir": "/workspace"}},
+        {"features": ["dbt-core"]},
+        {"features": ["dbt-fusion"]},
+    ],
 )
 def test_broker_auto_registers_dbt_tools_unless_overridden(
     tmp_path: Path, manifest_kwargs: dict

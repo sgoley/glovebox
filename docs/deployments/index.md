@@ -12,6 +12,8 @@ Glovebox describes the boundary and lifecycle that a trusted host should provide
 | [Google BigQuery](bigquery.md) | Warehouse-native SQL tests against BigQuery datasets | Ephemeral `_sandbox_<run_id>` dataset populated with zero-copy clones; upstream datasets stay `hybrid` read-only | Host broker supplies short-lived identity; agent tools receive bounded query access | `maximum_bytes_billed`, aggregate run caps, dataset table TTL, and job-history reconciliation | Dry-run planner; live executor is not included |
 | [Databricks Unity Catalog](databricks.md) | Delta or Iceberg workflows governed by Unity Catalog | Run-scoped schema/catalog with shallow clones; upstream catalogs and schemas are read-only | Brokered identity and grants limited to the run namespace | SQL warehouse limits, query-history reconciliation, and TTL orphan sweep | Dry-run planner; live executor is not included |
 
+Transform engine choice is orthogonal to the substrate. See [Transform engines](transform-engines.md) for the dbt Core, dbt Fusion, and SQLMesh execution, isolation, verification, and image-layer comparison.
+
 ## Decision guide
 
 1. **Choose Local DuckDB** when a fixture-sized workload fits one container and you need a fast offline loop. It is the reference for immutable reset, replay, and agent-boundary tests.

@@ -1,0 +1,245 @@
+specVersion: v1alpha1
+name: sqlmesh-duckdb
+description: Reference SQLMesh sandbox for hermetic DuckDB virtual data environments, governed tools, and audit evidence.
+
+runtime:
+  base: ghcr.io/sgoley/glovebox:sqlmesh
+  features:
+    - sqlmesh
+    - sqlfluff
+  mounts:
+    workspace: /workspace
+    fixtures: /fixtures
+    state: /state
+    artifacts: /artifacts
+  agentSlot:
+    enabled: true
+    readOnlyPaths:
+      - /fixtures
+    writablePaths:
+      - /workspace
+      - /state
+      - /artifacts
+
+time:
+  asOf: "2024-03-31T00:00:00Z"
+  timezone: UTC
+
+transform:
+  engine: sqlmesh
+  projectDir: /workspace
+  gateway: local
+  baselineEnvironment: prod
+  includeUnmodified: false
+
+toolPolicy:
+  mode: governed-tools-only
+  allowRawSql: false
+  allowLiveUpstreamApis: false
+  untrustedBoundary: true
+  requireReceiptsForCompletion: true
+  receiptsDir: /artifacts/receipts
+  auditLogPath: /artifacts/tool-audit.jsonl
+  harnessOwnedActions:
+    - provision_carve_out
+    - pull_upstream_snapshots
+    - apply_guardrails
+    - teardown_carve_out
+    - sweep_orphans
+  allowedAgentTools:
+    - inspect_upstream_snapshot
+    - run_transform
+    - run_tests
+    - diff_schema
+    - diff_data
+    - preview_sample
+    - lint_sql
+    - checkpoint_save
+    - checkpoint_restore
+    - bounded_readonly_query
+
+agents:
+  topology: dual-layer
+  budgets:
+    taskMaxTokens: 500000
+    taskMaxTurns: 60
+    intentMaxTokens: 80000
+    intentMaxTurns: 15
+    wrapUpReserveTokens: 40000
+    wrapUpReserveTurns: 5
+  projection:
+    lineageDepth: 2
+    maxFacts: 12
+    maxSnapshots: 8
+  director:
+    model: frontier-director
+    fallbackModels:
+      - balanced-director
+    provider: host-default
+    operations:
+      - plan
+      - read
+      - review
+      - delegate
+    allowedTools:
+      - inspect_upstream_snapshot
+      - run_transform
+      - run_tests
+      - diff_schema
+      - diff_data
+      - preview_sample
+      - lint_sql
+      - checkpoint_save
+      - checkpoint_restore
+      - bounded_readonly_query
+    writablePaths: []
+    maxConcurrentWorkers: 3
+    maxDelegationDepth: 1
+    prompt:
+      base: builtin://director
+      mode: append
+      inline: |
+        Use the local hermetic profile for fast SQLMesh plan, test, and audit iteration. Escalate to warehouse-sandbox only when BigQuery dialect, cost, external-table, or hybrid-state fidelity is required. Never target the production baseline environment; require receipt-backed virtual data environment evidence before closure.
+      variables:
+        sandbox_name: sqlmesh-duckdb
+        profile_name: local
+        as_of: "2024-03-31T00:00:00Z"
+        worker_roster: "retriever: retrieve/read; writer: read/write; verifier: read/verify"
+  workers:
+    retriever:
+      model: fast-worker
+      fallbackModels:
+        - compact-worker
+      provider: host-default
+      description: Read-only retrieval specialist for SQLMesh project metadata, schemas, lineage, and bounded samples.
+      operations:
+        - retrieve
+        - read
+      allowedTools:
+        - inspect_upstream_snapshot
+        - preview_sample
+        - bounded_readonly_query
+      writablePaths: []
+      prompt:
+        base: builtin://worker-retriever
+        mode: append
+        inline: |
+          Use only mounted snapshots and governed read-only tools. Return cited facts, explicit inferences, cost-relevant evidence, and evidence gaps; never request live upstream credentials.
+    writer:
+      model: code-worker
+      fallbackModels:
+        - general-worker
+      provider: host-default
+      description: Scoped implementation worker for deterministic SQLMesh model, audit, and test changes in the workspace.
+      operations:
+        - read
+        - write
+      allowedTools:
+        - lint_sql
+        - run_transform
+        - run_tests
+        - preview_sample
+      writablePaths:
+        - /workspace
+      prompt:
+        base: builtin://worker-writer
+        mode: append
+        inline: |
+          Implement only assigned files under /workspace. Preserve deterministic logical-clock behavior, virtual data environment isolation, and idempotent reruns, then produce the narrowest lint, plan, test, and audit evidence available before handback.
+    verifier:
+      model: fast-worker
+      fallbackModels:
+        - compact-worker
+      provider: host-default
+      description: Independent read-only quality gate for SQLMesh plans, tests, audits, schema diffs, data diffs, and receipts.
+      operations:
+        - read
+        - verify
+      allowedTools:
+        - run_tests
+        - diff_schema
+        - diff_data
+        - preview_sample
+        - bounded_readonly_query
+      writablePaths: []
+      prompt:
+        base: builtin://worker-verifier
+        mode: append
+        inline: |
+          Independently verify claimed acceptance criteria. Confirm that plans target an isolated non-production environment, report exact pass/fail evidence, missing receipts, schema or data regressions, and never convert inconclusive evidence into a pass.
+
+defaultProfile: local
+profiles:
+  local:
+    engine: duckdb
+    mode: hermetic
+    targetNamespace: main
+    network: none
+    auth: none
+    limits:
+      memoryMb: 2048
+      threads: 4
+      timeoutSeconds: 600
+    engineOptions:
+      initializationSql: /etc/glovebox/duckdb_init.sql
+      databasePath: /state/sqlmesh-duckdb.duckdb
+  warehouse-sandbox:
+    engine: bigquery
+    mode: hybrid
+    targetNamespace: "_sandbox_${RUN_ID}"
+    namespaceSuffixes:
+      - _staging
+      - _intermediate
+      - _marts
+    readOnlyNamespaces:
+      - analytics_raw
+      - analytics_marts
+      - external_events
+    namespacePolicies:
+      external_events:
+        externalTable: true
+        blockAdHocQueries: true
+        requiredPredicates:
+          - event_date
+    ttlMinutes: 240
+    retainHours: 48
+    orphanSweep:
+      enabled: true
+      namespacePrefix: "_sandbox_"
+      maxAgeMinutes: 240
+    network: none
+    auth: host-broker
+    limits:
+      timeoutSeconds: 1800
+      maxBytesBilled: 10737418240
+      maxTotalBytesBilled: 53687091200
+      maxQueries: 250
+    engineOptions:
+      project: example-analytics-dev
+      location: US
+
+verify:
+  - name: sqlmesh-plan
+    type: sqlmesh-plan
+    against: local
+    config:
+      gateway: local
+      environment: sandbox
+      includeUnmodified: false
+  - name: sqlmesh-test
+    type: sqlmesh-test
+    against: local
+    config:
+      gateway: local
+  - name: sqlmesh-audit
+    type: sqlmesh-audit
+    against: local
+    config:
+      gateway: local
+      environment: sandbox
+  - name: sqlfluff
+    type: sqlfluff
+    config:
+      dialect: duckdb
+      paths:
+        - /workspace/models

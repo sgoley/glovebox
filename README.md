@@ -269,7 +269,7 @@ Executions emit machine-generated receipts in `/artifacts/receipts/`. With `requ
 
 ### 08 · Composable OCI layers & thin orchestrator shims
 
-The image graph is deliberately boring: `core → dbt → adapter`. `core` carries the non-root runtime, `uv`, the `glovebox` CLI, hardened DuckDB support, and SQL parsing. `dbt` adds transformation tooling. Warehouse adapter images add exactly one dependency family each. Pick the smallest layer that can run the work.
+The image graph is deliberately boring: `core → transform engine → adapter`. `core` carries the non-root runtime, `uv`, the `glovebox` CLI, hardened DuckDB support, and SQL parsing. Transform layers support dbt Core, dbt Fusion, and SQLMesh; warehouse adapter images add exactly one dependency family each. Pick the smallest layer that can run the work.
 
 Airflow, Dagster, and Prefect shims are intentionally thin. They provide metadata-store environment shape, connections/variables, IO-manager seams, and deterministic task invocation points without pretending a distributed production cluster exists inside the container. Private behavior enters through manifest overlays, not by forking the core.
 
@@ -302,14 +302,22 @@ The specification defines four primary adapter contracts. The hardened local Duc
 
 ## OCI image variants
 
+Transform tooling supports dbt Core, dbt Fusion, and SQLMesh. Adapter variants layer warehouse-specific dependencies onto the selected engine without changing the mount, non-root, or credential-boundary contract.
+
 | Image target | Contents | Use it for |
 | --- | --- | --- |
 | `core` | Python 3.12 slim, `uv`, non-root `glovebox` user, `glovebox` CLI, hardened DuckDB support, `sqlglot` | Manifest validation, lifecycle planning, hermetic local state |
-| `dbt` | `core` plus `dbt-core`, `dbt-duckdb`, and `sqlfluff` | Local dbt execution and SQL linting |
+| `dbt` | `core` plus `dbt-core`, `dbt-duckdb`, and `sqlfluff` | Local dbt Core execution and SQL linting |
 | `dbt-bigquery` | `dbt` plus `dbt-bigquery` | BigQuery dialect work and downstream BigQuery overlays |
 | `dbt-snowflake` | `dbt` plus `dbt-snowflake` | Snowflake dialect work and downstream Snowflake overlays |
 | `dbt-databricks` | `dbt` plus `dbt-databricks` | Databricks/Unity Catalog dialect work |
 | `dbt-postgres` | `dbt` plus `dbt-postgres` | Postgres-compatible transformation work |
+| `dbt-fusion` | `core` plus the dbt Fusion executable and `sqlfluff` | dbt Fusion static analysis, slim deferral, and hybrid validation |
+| `sqlmesh` | `core` plus SQLMesh, DuckDB support, and `sqlfluff` | Hermetic SQLMesh plans, tests, audits, and local virtual data environments |
+| `sqlmesh-bigquery` | `sqlmesh` plus BigQuery adapter dependencies | SQLMesh BigQuery dialect work and hybrid BigQuery sandboxes |
+| `sqlmesh-snowflake` | `sqlmesh` plus Snowflake adapter dependencies | SQLMesh Snowflake dialect work and hybrid Snowflake sandboxes |
+| `sqlmesh-databricks` | `sqlmesh` plus Databricks adapter dependencies | SQLMesh Databricks/Unity Catalog dialect work |
+| `sqlmesh-postgres` | `sqlmesh` plus Postgres adapter dependencies | SQLMesh Postgres-compatible transformation work |
 
 All variants are multi-architecture (`linux/amd64`, `linux/arm64`), run as a non-root user, and expose the same mounts:
 
