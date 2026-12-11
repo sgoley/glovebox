@@ -50,7 +50,7 @@ uv run glovebox spcs render examples/snowflake-spcs/glovebox.yaml \
   --profile snowflake-spcs --out-dir ./spcs-out
 ```
 
-The renderer produces `service_spec.yaml` for `single-service`, or `harness_spec.yaml` and `sandbox_spec.yaml` for `two-service`, plus `deploy.sql`. Review the image repository, role grants, stage names, compute pool, warehouse, and EAI configuration. Upload the specs to the configured stage if the generated SQL refers to staged specifications, then apply the reviewed SQL with the approved Snowflake operator role.
+The renderer produces `service_spec.yaml` for `single-service`, or `harness_spec.yaml` and `sandbox_spec.yaml` for `two-service`, plus `deploy.sql`. The SQL embeds the service specification directly; the configured stages are mounted as runtime volumes. Review the image repository, role grants, stage names, compute pool, warehouse, and EAI configuration, then apply the reviewed SQL with the approved Snowflake operator role.
 
 `executionMode: job-service` uses `EXECUTE JOB SERVICE` for an ephemeral run. `executionMode: long-running` uses `CREATE SERVICE` for a persistent service. Select the mode that matches the lifecycle and make teardown explicit. Do not grant the sandbox role permission to create arbitrary services or databases.
 
