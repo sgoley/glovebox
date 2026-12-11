@@ -195,10 +195,44 @@ class HostBroker:
             "checkpoint_save": "Save a named sandbox checkpoint.",
             "checkpoint_restore": "Restore a named sandbox checkpoint.",
         }
+        string = {"type": "string"}
+        integer = {"type": "integer", "minimum": 1}
+        schemas = {
+            "inspect_upstream_snapshot": {
+                "properties": {"snapshot_id": string, "artifact": string},
+                "required": ["snapshot_id"],
+            },
+            "preview_sample": {
+                "properties": {"sql": string, "table": string, "limit": integer},
+            },
+            "bounded_readonly_query": {
+                "properties": {"sql": string, "bytes_estimate": {"type": "integer", "minimum": 0}},
+                "required": ["sql"],
+            },
+            "lint_sql": {"properties": {"sql": string}, "required": ["sql"]},
+            "run_transform": {"properties": {}, "additionalProperties": True},
+            "run_tests": {"properties": {}, "additionalProperties": True},
+            "diff_schema": {"properties": {}, "additionalProperties": True},
+            "diff_data": {"properties": {}, "additionalProperties": True},
+            "checkpoint_save": {
+                "properties": {"name": string},
+                "required": ["name"],
+            },
+            "checkpoint_restore": {
+                "properties": {"name": string},
+                "required": ["name"],
+            },
+        }
+        schema = schemas[name]
         return {
             "name": name,
             "description": descriptions[name],
-            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": True},
+            "inputSchema": {
+                "type": "object",
+                "properties": schema.get("properties", {}),
+                "required": schema.get("required", []),
+                "additionalProperties": schema.get("additionalProperties", False),
+            },
         }
 
     def call_tool(
@@ -312,7 +346,17 @@ class HostBroker:
         if not isinstance(sql, str) or not sql.strip():
             raise ValueError("A non-empty sql argument is required")
         validate_readonly_sql(sql)
-        check_namespace_policy(sql, self.profile.namespace_policies)
+        policies: dict[str, Any] = {}
+        for namespace, configured in self.profile.namespace_policies.items():
+            value = (
+                configured.model_dump(by_alias=True)
+                if hasattr(configured, "model_dump")
+                else dict(configured)
+            )
+            if value.get("externalTable"):
+                value["blockAdHocQueries"] = True
+            policies[namespace] = value
+        check_namespace_policy(sql, policies)
         return sql
 
     def _run_query(self, sql: str) -> Any:

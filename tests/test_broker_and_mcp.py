@@ -66,7 +66,6 @@ def manifest_data(*, limits: dict | None = None, fail_threshold: int = 3) -> dic
                 "namespacePolicies": {
                     "external": {
                         "externalTable": True,
-                        "blockAdHocQueries": True,
                         "requiredPredicates": ["event_date"],
                     }
                 },

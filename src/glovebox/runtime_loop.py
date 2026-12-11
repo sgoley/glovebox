@@ -21,7 +21,12 @@ from glovebox.manifest import (
     SessionsConfig,
 )
 from glovebox.prompts import resolve_role_prompt
-from glovebox.receipts import ExecutionReceipt, ReceiptGate, verify_receipt_signature
+from glovebox.receipts import (
+    ExecutionReceipt,
+    GateVerdict,
+    ReceiptGate,
+    verify_receipt_signature,
+)
 from glovebox.sessions import SandboxCheckResult, SessionChainManager, SessionHandoff
 
 
@@ -364,6 +369,7 @@ class AgentLoopRunner:
         )
         raw_action = driver.next_action(context, list(history))
         action = _coerce_action(raw_action)
+        action.tokens_used = max(0, int(action.tokens_used))
         self.budget_tracker.record_usage(action.tokens_used, 1, intent_id=intent_id)
         if intent_id is not None:
             self.budget_tracker.check_intent_budget(intent_id)
@@ -447,6 +453,8 @@ class AgentLoopRunner:
         return []
 
     def _receipt_verdict(self):
+        if not self.broker.policy.require_receipts_for_completion:
+            return GateVerdict(passed=True)
         required = [gate.type for gate in self.manifest.verify]
         receipts = list(getattr(self.broker, "receipts", []))
         receipt_dir = self.artifacts_dir / "receipts"

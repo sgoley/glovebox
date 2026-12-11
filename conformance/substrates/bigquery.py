@@ -125,7 +125,9 @@ class BigQueryConformanceSubstrate(ConformanceSubstrate):
         )
         self.namespace_suffixes = list(namespace_suffixes or [""])
         self.ttl_minutes = ttl_minutes
-        self.harness_principal = harness_principal
+        self.harness_principal = harness_principal or self._env_value(
+            "GLOVEBOX_BQ_HARNESS_PRINCIPAL"
+        )
         self.sandbox_principal = sandbox_principal or self._env_value(
             "GLOVEBOX_BQ_SANDBOX_PRINCIPAL"
         )
@@ -188,11 +190,7 @@ class BigQueryConformanceSubstrate(ConformanceSubstrate):
 
     def provision_carve_out(self, run_id: str) -> dict:
         namespace = self.namespace_for(run_id)
-        family = [namespace]
-        for suffix in self.namespace_suffixes:
-            candidate = f"{namespace}{suffix}"
-            if candidate not in family:
-                family.append(candidate)
+        family = self._family_for(run_id)
         records = self._executor().provision_family(
             family,
             ttl_minutes=self.ttl_minutes,
@@ -244,10 +242,9 @@ class BigQueryConformanceSubstrate(ConformanceSubstrate):
             dataset, table_id = self._resolve_sandbox_table(run_id, table)
             rows = self._select_rows(dataset, table_id)
             text = "\n".join(
-                json.dumps(
-                    {key: _canonical_json_value(value) for key, value in row.items()},
-                    sort_keys=True,
-                    separators=(",", ":"),
+                "\x1f".join(
+                    json.dumps(_canonical_json_value(value), sort_keys=True, separators=(",", ":"))
+                    for value in row.values()
                 )
                 for row in rows
             )
@@ -265,6 +262,8 @@ class BigQueryConformanceSubstrate(ConformanceSubstrate):
             allowed_namespaces=allowed,
             region=self._job_region(),
         )
+        if result["query_count"] == 0:
+            return []
         entry = {
             "run_id": run_id,
             "total_bytes_billed": result["total_bytes_billed"],
@@ -389,7 +388,13 @@ class BigQueryConformanceSubstrate(ConformanceSubstrate):
     def _family_for(self, run_id: str) -> list[str]:
         if run_id in self._families:
             return list(self._families[run_id])
-        return [self.namespace_for(run_id)]
+        namespace = self.namespace_for(run_id)
+        family = [namespace]
+        for suffix in self.namespace_suffixes:
+            candidate = f"{namespace}{suffix}"
+            if candidate not in family:
+                family.append(candidate)
+        return family
 
     def _resolve_sandbox_table(self, run_id: str, table: str) -> tuple[str, str]:
         family = self._family_for(run_id)
