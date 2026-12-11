@@ -1,0 +1,33 @@
+name: Conformance
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  duckdb-local:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Build core image
+        run: docker build -f docker/Dockerfile --target core -t clean-room:core .
+
+      - name: Run host-isolated conformance
+        run: uv run python -m conformance.runner --substrate duckdb-local
+
+      - name: Run container-boundary conformance
+        run: uv run python -m conformance.runner --substrate duckdb-local --container --image clean-room:core

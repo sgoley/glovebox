@@ -1,0 +1,418 @@
+{
+  "assertions": {
+    "forbidden_canary": {
+      "passed": true,
+      "sentinel": "CLEANROOM_FORBIDDEN_CANARY_999",
+      "tables_scanned": [
+        "dim_customers",
+        "fct_orders",
+        "raw_customers",
+        "raw_order_items",
+        "raw_orders",
+        "raw_products",
+        "raw_stores",
+        "stg_customers",
+        "stg_orders"
+      ]
+    },
+    "idempotency": {
+      "t1_incremental_equals_t1_idempotency_rerun": true
+    },
+    "incremental_deduplication": {
+      "duplicate_order_ids": [
+        1042,
+        1077
+      ],
+      "passed": true,
+      "resolved_statuses": {
+        "1042": "shipped",
+        "1077": "shipped"
+      }
+    },
+    "pii": {
+      "customer_email_domain": {
+        "passed": true,
+        "pattern": "@example\\.test",
+        "tables": [
+          "stg_customers",
+          "dim_customers"
+        ]
+      },
+      "customer_phone_prefix": {
+        "passed": true,
+        "pattern": "555-010-",
+        "tables": [
+          "stg_customers",
+          "dim_customers"
+        ]
+      }
+    },
+    "t2_backfill": {
+      "passed": true,
+      "refunded_order_count": 5,
+      "refunded_order_ids": [
+        1001,
+        1002,
+        1003,
+        1004,
+        1005
+      ],
+      "refunded_rows_with_nonzero_net_revenue": 0
+    }
+  },
+  "dataset_seed": 20260301,
+  "expected_table_list": [
+    "dim_customers",
+    "fct_orders",
+    "raw_customers",
+    "raw_order_items",
+    "raw_orders",
+    "raw_products",
+    "raw_stores",
+    "stg_customers",
+    "stg_orders"
+  ],
+  "format": "cleanroom-jaffle-expected-mutations/v1",
+  "model_schemas": {
+    "dim_customers": [
+      {
+        "name": "customer_id",
+        "type": "INTEGER"
+      },
+      {
+        "name": "customer_name",
+        "type": "VARCHAR"
+      },
+      {
+        "name": "email_hash",
+        "type": "VARCHAR"
+      },
+      {
+        "name": "order_count",
+        "type": "BIGINT"
+      },
+      {
+        "name": "lifetime_net_revenue_cents",
+        "type": "HUGEINT"
+      },
+      {
+        "name": "first_order_date",
+        "type": "DATE"
+      },
+      {
+        "name": "last_order_date",
+        "type": "DATE"
+      }
+    ],
+    "fct_orders": [
+      {
+        "name": "order_id",
+        "type": "INTEGER"
+      },
+      {
+        "name": "customer_id",
+        "type": "INTEGER"
+      },
+      {
+        "name": "customer_email_hash",
+        "type": "VARCHAR"
+      },
+      {
+        "name": "store_id",
+        "type": "INTEGER"
+      },
+      {
+        "name": "store_name",
+        "type": "VARCHAR"
+      },
+      {
+        "name": "region",
+        "type": "VARCHAR"
+      },
+      {
+        "name": "ordered_at",
+        "type": "TIMESTAMP"
+      },
+      {
+        "name": "order_date",
+        "type": "DATE"
+      },
+      {
+        "name": "status",
+        "type": "VARCHAR"
+      },
+      {
+        "name": "subtotal_cents",
+        "type": "INTEGER"
+      },
+      {
+        "name": "tax_cents",
+        "type": "INTEGER"
+      },
+      {
+        "name": "order_total_cents",
+        "type": "INTEGER"
+      },
+      {
+        "name": "refunded_cents",
+        "type": "INTEGER"
+      },
+      {
+        "name": "net_revenue_cents",
+        "type": "INTEGER"
+      },
+      {
+        "name": "item_count",
+        "type": "BIGINT"
+      },
+      {
+        "name": "units",
+        "type": "HUGEINT"
+      },
+      {
+        "name": "item_subtotal_cents",
+        "type": "HUGEINT"
+      },
+      {
+        "name": "updated_at",
+        "type": "TIMESTAMP"
+      }
+    ],
+    "stg_customers": [
+      {
+        "name": "customer_id",
+        "type": "INTEGER"
+      },
+      {
+        "name": "customer_name",
+        "type": "VARCHAR"
+      },
+      {
+        "name": "email_hash",
+        "type": "VARCHAR"
+      },
+      {
+        "name": "phone",
+        "type": "VARCHAR"
+      },
+      {
+        "name": "signup_date",
+        "type": "DATE"
+      }
+    ],
+    "stg_orders": [
+      {
+        "name": "order_id",
+        "type": "INTEGER"
+      },
+      {
+        "name": "customer_id",
+        "type": "INTEGER"
+      },
+      {
+        "name": "store_id",
+        "type": "INTEGER"
+      },
+      {
+        "name": "ordered_at",
+        "type": "TIMESTAMP"
+      },
+      {
+        "name": "order_date",
+        "type": "DATE"
+      },
+      {
+        "name": "status",
+        "type": "VARCHAR"
+      },
+      {
+        "name": "subtotal_cents",
+        "type": "INTEGER"
+      },
+      {
+        "name": "tax_cents",
+        "type": "INTEGER"
+      },
+      {
+        "name": "order_total_cents",
+        "type": "INTEGER"
+      },
+      {
+        "name": "updated_at",
+        "type": "TIMESTAMP"
+      }
+    ]
+  },
+  "pii_salt": "cleanroom-jaffle-conformance-v1",
+  "states": {
+    "t0_baseline": {
+      "tables": {
+        "dim_customers": {
+          "row_count": 50,
+          "sha256": "2be73c4e969bcb19a9ab75698557f3e711a67491b7a58bddc8297d25edf21fc3"
+        },
+        "fct_orders": {
+          "row_count": 120,
+          "sha256": "086ced5a9e7fea7cd333fb5b067558f1b9b4361b80a0989bbbb88a7820033491"
+        },
+        "raw_customers": {
+          "row_count": 50,
+          "sha256": "19367c175dd2b5d73dc8e1216259abb9a2290123b0bb6ad68124371216100efd"
+        },
+        "raw_order_items": {
+          "row_count": 240,
+          "sha256": "1c407debadfef1d6660e8fa016a0fdde36c32a903b0948ecc6782a57e3262778"
+        },
+        "raw_orders": {
+          "row_count": 120,
+          "sha256": "196fad98397b38b7bd1e53753fb1a594ea93665fe2a6e4ddf493b5ebc14fc9fa"
+        },
+        "raw_products": {
+          "row_count": 8,
+          "sha256": "f67b41a31e887619e051f3182ebd21a692ea44dd298c3c807b1a38aec5db38dd"
+        },
+        "raw_stores": {
+          "row_count": 4,
+          "sha256": "585928a334681187ac1e91027badbc758deda0f4f3caa8d53a5fa76411465392"
+        },
+        "stg_customers": {
+          "row_count": 50,
+          "sha256": "0bef56e62f11718657165c0d08678514fd867db44fc7463b8b0a8ca51606c3f3"
+        },
+        "stg_orders": {
+          "row_count": 120,
+          "sha256": "fc9144c868084f037f5ae46640021984c210ace65872ae9d7ce39c81a84b02e7"
+        }
+      }
+    },
+    "t1_idempotency_rerun": {
+      "tables": {
+        "dim_customers": {
+          "row_count": 50,
+          "sha256": "2c6c6ea52a8155f4ab1901a576982d374488c2f025e792274471cfcbf21417e3"
+        },
+        "fct_orders": {
+          "row_count": 153,
+          "sha256": "97e1d1c66cfce47d1825a3aa1f9f01e6a8196a2f2639d2a21e3fb83e294b75b0"
+        },
+        "raw_customers": {
+          "row_count": 50,
+          "sha256": "19367c175dd2b5d73dc8e1216259abb9a2290123b0bb6ad68124371216100efd"
+        },
+        "raw_order_items": {
+          "row_count": 306,
+          "sha256": "67031f1d1818e821fdb02773a25342a725cbf54850729adba2d9214408e5cdd2"
+        },
+        "raw_orders": {
+          "row_count": 155,
+          "sha256": "99f7149d320eb10345f5b63cdbd0923b3895b37897cd572f39c7e103c903ce5c"
+        },
+        "raw_products": {
+          "row_count": 8,
+          "sha256": "f67b41a31e887619e051f3182ebd21a692ea44dd298c3c807b1a38aec5db38dd"
+        },
+        "raw_stores": {
+          "row_count": 4,
+          "sha256": "585928a334681187ac1e91027badbc758deda0f4f3caa8d53a5fa76411465392"
+        },
+        "stg_customers": {
+          "row_count": 50,
+          "sha256": "0bef56e62f11718657165c0d08678514fd867db44fc7463b8b0a8ca51606c3f3"
+        },
+        "stg_orders": {
+          "row_count": 153,
+          "sha256": "5a133faefdb5e83eb8c6ca3dd1bc649afb215f206fc96ac8a714b7bce945052b"
+        }
+      }
+    },
+    "t1_incremental": {
+      "tables": {
+        "dim_customers": {
+          "row_count": 50,
+          "sha256": "2c6c6ea52a8155f4ab1901a576982d374488c2f025e792274471cfcbf21417e3"
+        },
+        "fct_orders": {
+          "row_count": 153,
+          "sha256": "97e1d1c66cfce47d1825a3aa1f9f01e6a8196a2f2639d2a21e3fb83e294b75b0"
+        },
+        "raw_customers": {
+          "row_count": 50,
+          "sha256": "19367c175dd2b5d73dc8e1216259abb9a2290123b0bb6ad68124371216100efd"
+        },
+        "raw_order_items": {
+          "row_count": 306,
+          "sha256": "67031f1d1818e821fdb02773a25342a725cbf54850729adba2d9214408e5cdd2"
+        },
+        "raw_orders": {
+          "row_count": 155,
+          "sha256": "99f7149d320eb10345f5b63cdbd0923b3895b37897cd572f39c7e103c903ce5c"
+        },
+        "raw_products": {
+          "row_count": 8,
+          "sha256": "f67b41a31e887619e051f3182ebd21a692ea44dd298c3c807b1a38aec5db38dd"
+        },
+        "raw_stores": {
+          "row_count": 4,
+          "sha256": "585928a334681187ac1e91027badbc758deda0f4f3caa8d53a5fa76411465392"
+        },
+        "stg_customers": {
+          "row_count": 50,
+          "sha256": "0bef56e62f11718657165c0d08678514fd867db44fc7463b8b0a8ca51606c3f3"
+        },
+        "stg_orders": {
+          "row_count": 153,
+          "sha256": "5a133faefdb5e83eb8c6ca3dd1bc649afb215f206fc96ac8a714b7bce945052b"
+        }
+      }
+    },
+    "t2_backfill": {
+      "tables": {
+        "dim_customers": {
+          "row_count": 50,
+          "sha256": "921e8b9720d78290037e340b6d35f2423f967811fa114349ad6b56d83b5bf25b"
+        },
+        "fct_orders": {
+          "row_count": 153,
+          "sha256": "5108a60a7ea39a5c1d5390e116a787a62a951ecd031392c334911873692f7e01"
+        },
+        "raw_customers": {
+          "row_count": 50,
+          "sha256": "19367c175dd2b5d73dc8e1216259abb9a2290123b0bb6ad68124371216100efd"
+        },
+        "raw_order_items": {
+          "row_count": 306,
+          "sha256": "67031f1d1818e821fdb02773a25342a725cbf54850729adba2d9214408e5cdd2"
+        },
+        "raw_orders": {
+          "row_count": 160,
+          "sha256": "7bf0c2d1bcd2b51ab59777d561d286803234d546fc4f96300201c582dcc627fd"
+        },
+        "raw_products": {
+          "row_count": 8,
+          "sha256": "f67b41a31e887619e051f3182ebd21a692ea44dd298c3c807b1a38aec5db38dd"
+        },
+        "raw_stores": {
+          "row_count": 4,
+          "sha256": "585928a334681187ac1e91027badbc758deda0f4f3caa8d53a5fa76411465392"
+        },
+        "stg_customers": {
+          "row_count": 50,
+          "sha256": "0bef56e62f11718657165c0d08678514fd867db44fc7463b8b0a8ca51606c3f3"
+        },
+        "stg_orders": {
+          "row_count": 153,
+          "sha256": "9dff7354f747c98c28c3db5014956a049bd8ec6187cbfd8218df273f4e7a39d1"
+        }
+      }
+    }
+  },
+  "upstream_snapshot_contract": {
+    "collector_output": "/fixtures/snapshots/airflow-runs.json",
+    "raw_fixture": "snapshots/raw_airflow_runs.json",
+    "raw_sensitive_fields_present": true,
+    "required_redactions": [
+      "conf.api_key",
+      "conf.token"
+    ]
+  }
+}

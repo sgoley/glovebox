@@ -70,6 +70,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.target }}
-          cache-to: type=gha,mode=min,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=min,scope=${{ matrix.target }},ignore-error=true
           build-args: |
             OCI_IMAGE_SOURCE=${{ github.server_url }}/${{ github.repository }}
