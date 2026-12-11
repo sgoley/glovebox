@@ -86,6 +86,18 @@ Declarative verification gates:
 
 ---
 
+## Snowpark Container Services (SPCS) Compatibility (`profiles.<name>.spcs`)
+
+Clean Room supports zero-egress deployment inside **Snowpark Container Services (SPCS)** via `auth: spcs-oauth` and an optional `spcs` profile block:
+- **Authentication & token boundary:** SPCS injects `/snowflake/session/token`, `SNOWFLAKE_HOST`, and `SNOWFLAKE_ACCOUNT` scoped to the service's Snowflake role (never static private keys or passwords). Two topologies are supported:
+  - `two-service` *(recommended default)* — separates a privileged `cleanroom-harness` service (clone/snapshot/teardown/Cortex role) from an unprivileged `cleanroom-sandbox` service whose Snowflake role holds zero direct warehouse grants, routing all agent operations through the governed tool gateway.
+  - `single-service` — runs under one tightly scoped Snowflake role (`USAGE/SELECT` on `readOnlyNamespaces`, `CREATE DATABASE` / write solely on `targetNamespace`, statement timeout & resource monitor caps).
+- **Stage & ephemeral volume mapping:** `/fixtures` mounts a Snowflake Stage read-only (`fixturesStage`), `/artifacts` persists audit logs, receipts, and spill output to a Snowflake Stage (`artifactsStage`), `/workspace` binds `workspaceStage`, and `/state` uses ephemeral container memory/local storage.
+- **Zero-egress networking:** SPCS denies outbound internet access by default (`externalAccessIntegrations: []`). When `useCortexInference: true`, Director and Worker inference targets Snowflake Cortex inside the account with zero data egress; external model APIs require an explicit allowlisted External Access Integration (`network: allowlist`).
+- **Execution & orphan reclamation:** Supports ephemeral `EXECUTE JOB SERVICE` (`job-service`) or `CREATE SERVICE` (`long-running`), paired with a native Snowflake `TASK` that drops expired carve-out clones matching `orphanSweep.namespacePrefix` and `maxAgeMinutes`.
+
+---
+
 ## Manifest Inheritance (`extends`)
 
 Downstream projects can compose manifests using `extends`:

@@ -69,6 +69,22 @@ docker build -f docker/Dockerfile --target core -t clean-room:core .
 docker build -f docker/Dockerfile --target dbt-bigquery -t clean-room:dbt-bigquery .
 ```
 
+### Zero-egress deployment inside Snowpark Container Services (SPCS)
+
+Clean Room can run inside Snowflake with no outbound internet path: SPCS supplies per-service OAuth identity at `/snowflake/session/token`, Snowflake stages back `/fixtures`, `/workspace`, and `/artifacts`, and Snowflake Cortex can serve Director/Worker inference in-account. The recommended `two-service` topology keeps privileged clone/teardown work in a harness service while the untrusted sandbox role receives no direct warehouse grants.
+
+```bash
+./deploy/spcs/push-to-spcs.sh \
+  --source ghcr.io/<owner>/clean-room:dbt-snowflake \
+  --target <org>-<account>.registry.snowflakecomputing.com/cleanroom_db/cleanroom_schema/cleanroom_images/clean-room:dbt-snowflake
+
+uv run cleanroom spcs render examples/snowflake-spcs/cleanroom.yaml \
+  --profile snowflake-spcs \
+  --out-dir ./spcs-out
+```
+
+See the [SPCS operator guide](deploy/spcs/README.md) for image mirroring, rendered service specs, least-privilege roles, job-service execution, and hourly orphan sweeps. The abstract zero-egress manifest is [`examples/snowflake-spcs/cleanroom.yaml`](examples/snowflake-spcs/cleanroom.yaml).
+
 ### Instantiate it downstream — no fork required
 
 Compose manifest overlays with `extends` in the downstream repository:
@@ -363,6 +379,7 @@ assets/                       Vector README assets
 spec/                         Human-readable specification and JSON Schema
 prompts/                      Built-in Director and Worker system prompt templates
 docker/                       Multi-stage OCI image, entrypoint, DuckDB hardening
+deploy/spcs/                  Snowpark Container Services operator guide and image mirroring
 examples/                     Abstract example manifests
 src/cleanroom/                Python implementation, protocols, adapters, shims, CLI
 tests/                        Schema, manifest, CLI, adapter, and tooling tests

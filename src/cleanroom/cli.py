@@ -19,6 +19,7 @@ from cleanroom.adapters import (
 from cleanroom.manifest import CleanRoomManifest, Profile, load_manifest
 from cleanroom.prompts import resolve_role_prompt
 from cleanroom.protocols.engine import EngineAdapter
+from cleanroom.spcs import render_spcs_bundle
 
 
 def _manifest_arg(parser: argparse.ArgumentParser) -> None:
@@ -79,6 +80,42 @@ def _print_agents(manifest: CleanRoomManifest) -> None:
                 print(f"      description: {worker.description}")
     else:
         print("    none")
+
+
+def _cmd_spcs_render(args: argparse.Namespace) -> int:
+    try:
+        manifest = _load(args.manifest)
+        name = args.profile or manifest.default_profile or next(iter(manifest.profiles))
+        bundle = render_spcs_bundle(manifest, name, image_ref=args.image_ref)
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    if args.out_dir:
+        out_dir = Path(args.out_dir).expanduser()
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            written = []
+            for filename, content in bundle.specs.items():
+                path = out_dir / filename
+                path.write_text(content, encoding="utf-8")
+                written.append(path)
+            deploy = out_dir / "deploy.sql"
+            deploy.write_text(bundle.deploy_sql, encoding="utf-8")
+            written.append(deploy)
+        except OSError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        for path in written:
+            print(path)
+        return 0
+
+    for filename, content in bundle.specs.items():
+        print(f"--- {filename} ---")
+        print(content, end="")
+    print("--- deploy.sql ---")
+    print(bundle.deploy_sql, end="")
+    return 0
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -428,6 +465,15 @@ def build_parser() -> argparse.ArgumentParser:
     prompt.add_argument("--role", required=True, help="Role: director or worker:<name>")
     prompt.add_argument("--profile", help="Profile name exposed to prompt variables")
     prompt.set_defaults(handler=_cmd_prompt)
+
+    spcs = subcommands.add_parser("spcs", help="Snowpark Container Services utilities")
+    spcs_commands = spcs.add_subparsers(dest="spcs_command", required=True)
+    spcs_render = spcs_commands.add_parser("render", help="Render SPCS specs and Snowflake DDL")
+    _manifest_arg(spcs_render)
+    spcs_render.add_argument("--profile", required=True, help="Snowflake profile to render")
+    spcs_render.add_argument("--image-ref", help="Container image reference override")
+    spcs_render.add_argument("--out-dir", help="Directory for rendered specs and deploy.sql")
+    spcs_render.set_defaults(handler=_cmd_spcs_render)
 
     init = subcommands.add_parser("init", help="Write a minimal cleanroom.yaml")
     init.add_argument("--name", default="cleanroom-sandbox", help="Sandbox definition name")

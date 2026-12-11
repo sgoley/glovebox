@@ -639,8 +639,42 @@
         },
         "auth": {
           "type": "string",
-          "enum": ["none", "host-broker", "proxy-injected"],
+          "enum": ["none", "host-broker", "proxy-injected", "spcs-oauth"],
           "default": "none"
+        },
+        "spcs": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Snowpark Container Services (SPCS) in-account deployment settings for zero-egress Snowflake execution.",
+          "properties": {
+            "topology": {
+              "type": "string",
+              "enum": ["single-service", "two-service"],
+              "default": "two-service"
+            },
+            "executionMode": {
+              "type": "string",
+              "enum": ["job-service", "long-running"],
+              "default": "job-service"
+            },
+            "computePool": { "type": "string", "default": "CLEANROOM_POOL" },
+            "imageRepository": { "type": "string" },
+            "warehouse": { "type": "string" },
+            "fixturesStage": { "type": "string", "default": "@CLEANROOM_FIXTURES" },
+            "artifactsStage": { "type": "string", "default": "@CLEANROOM_ARTIFACTS" },
+            "workspaceStage": { "type": "string", "default": "@CLEANROOM_WORKSPACES" },
+            "serviceRole": { "type": "string", "default": "CLEANROOM_SERVICE_ROLE" },
+            "sandboxRole": { "type": "string", "default": "CLEANROOM_SANDBOX_ROLE" },
+            "externalAccessIntegrations": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": []
+            },
+            "useCortexInference": {
+              "type": "boolean",
+              "default": true
+            }
+          }
         },
         "limits": {
           "type": "object",

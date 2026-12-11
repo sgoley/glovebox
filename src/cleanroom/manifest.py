@@ -274,6 +274,27 @@ class Limits(CleanRoomModel):
     max_queries: int | None = Field(default=None, ge=1, alias="maxQueries")
 
 
+class SpcsConfig(CleanRoomModel):
+    """Snowpark Container Services deployment settings."""
+
+    topology: Literal["single-service", "two-service"] = "two-service"
+    execution_mode: Literal["job-service", "long-running"] = Field(
+        default="job-service", alias="executionMode"
+    )
+    compute_pool: str = Field(default="CLEANROOM_POOL", alias="computePool")
+    image_repository: str | None = Field(default=None, alias="imageRepository")
+    warehouse: str | None = None
+    fixtures_stage: str = Field(default="@CLEANROOM_FIXTURES", alias="fixturesStage")
+    artifacts_stage: str = Field(default="@CLEANROOM_ARTIFACTS", alias="artifactsStage")
+    workspace_stage: str = Field(default="@CLEANROOM_WORKSPACES", alias="workspaceStage")
+    service_role: str = Field(default="CLEANROOM_SERVICE_ROLE", alias="serviceRole")
+    sandbox_role: str = Field(default="CLEANROOM_SANDBOX_ROLE", alias="sandboxRole")
+    external_access_integrations: list[str] = Field(
+        default_factory=list, alias="externalAccessIntegrations"
+    )
+    use_cortex_inference: bool = Field(default=True, alias="useCortexInference")
+
+
 class Profile(CleanRoomModel):
     engine: Literal[
         "duckdb", "postgres", "bigquery", "snowflake", "databricks", "iceberg", "custom"
@@ -286,9 +307,26 @@ class Profile(CleanRoomModel):
     orphan_sweep: OrphanSweepPolicy | None = Field(default=None, alias="orphanSweep")
     network: Literal["none", "proxy-only", "allowlist"] = "none"
     allowlist: list[str] = Field(default_factory=list)
-    auth: Literal["none", "host-broker", "proxy-injected"] = "none"
+    auth: Literal["none", "host-broker", "proxy-injected", "spcs-oauth"] = "none"
+    spcs: SpcsConfig | None = None
     limits: Limits | None = None
     engine_options: dict[str, Any] = Field(default_factory=dict, alias="engineOptions")
+
+    @model_validator(mode="after")
+    def spcs_requires_snowflake_and_network_boundary(self) -> Profile:
+        if self.spcs is not None and self.engine != "snowflake":
+            raise ValueError("spcs configuration is only valid for snowflake profiles")
+        if self.auth == "spcs-oauth" and self.engine != "snowflake":
+            raise ValueError("spcs-oauth auth is only valid for snowflake profiles")
+        if (
+            self.spcs is not None
+            and self.spcs.external_access_integrations
+            and self.network == "none"
+        ):
+            raise ValueError(
+                "externalAccessIntegrations requires network: allowlist or proxy-only, not none"
+            )
+        return self
 
 
 class VerificationGate(CleanRoomModel):

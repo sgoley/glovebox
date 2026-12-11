@@ -57,6 +57,7 @@ from cleanroom.protocols import (
     UpstreamSnapshotCollector,
 )
 from cleanroom.receipts import ChangeBundle, ExecutionReceipt, GateVerdict, ReceiptGate
+from cleanroom.spcs import SpcsConfig, SpcsRenderBundle, render_spcs_bundle
 
 __version__ = "0.1.0a1"
 
@@ -100,6 +101,8 @@ __all__ = [
     "build_worker_projection",
     "RolePromptResolver",
     "SnowflakeEngineAdapter",
+    "SpcsConfig",
+    "SpcsRenderBundle",
     "SnapshotArtifact",
     "ToolInvocation",
     "ToolPolicy",
@@ -112,6 +115,7 @@ __all__ = [
     "__version__",
     "load_manifest",
     "get_engine_adapter",
+    "render_spcs_bundle",
     "resolve_role_prompt",
     "validate_manifest_dict",
 ]
