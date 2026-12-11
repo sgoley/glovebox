@@ -17,6 +17,13 @@ from glovebox.breakers import (
     FailLoopError,
     FailLoopGuard,
 )
+from glovebox.broker import BrokerBudgetError, HostBroker
+from glovebox.collectors import (
+    Airflow3SnapshotCollector,
+    DagsterSnapshotCollector,
+    DbtArtifactsSnapshotCollector,
+    get_snapshot_collector,
+)
 from glovebox.envelope import DataEnvelope, OutputSpiller
 from glovebox.graphs import (
     AssetGraph,
@@ -52,6 +59,7 @@ from glovebox.manifest import (
     load_manifest,
     validate_manifest_dict,
 )
+from glovebox.mcp_server import GloveboxMcpServer
 from glovebox.prompts import BUILTIN_PROMPTS, resolve_role_prompt
 from glovebox.protocols import (
     AgentOrchestrator,
@@ -78,6 +86,14 @@ from glovebox.receipts import (
     verify_bundle_signature,
     verify_receipt_signature,
 )
+from glovebox.runtime_loop import (
+    AgentLoopRunner,
+    AgentTurnAction,
+    AgentTurnContext,
+    AgentTurnDriver,
+    ClaudeAgentSDKDriver,
+    HostSubprocessDriver,
+)
 from glovebox.sessions import SandboxCheckResult, SessionChainManager, SessionHandoff
 from glovebox.spcs import SpcsConfig, SpcsRenderBundle, render_spcs_bundle
 from glovebox.verifiers import (
@@ -95,6 +111,11 @@ __version__ = "0.1.0a1"
 
 __all__ = [
     "AgentOrchestrator",
+    "AgentLoopRunner",
+    "AgentTurnAction",
+    "AgentTurnContext",
+    "AgentTurnDriver",
+    "Airflow3SnapshotCollector",
     "AgentBudgetsConfig",
     "AgentRuntimeConfig",
     "AntiPollError",
@@ -103,11 +124,18 @@ __all__ = [
     "AssetNode",
     "BudgetExceededError",
     "BudgetTracker",
+    "BrokerBudgetError",
     "AgentsConfig",
     "BUILTIN_PROMPTS",
+    "ClaudeAgentSDKDriver",
     "GloveboxManifest",
+    "GloveboxMcpServer",
+    "HostBroker",
+    "HostSubprocessDriver",
     "ChangeBundle",
     "CoverageLedger",
+    "DagsterSnapshotCollector",
+    "DbtArtifactsSnapshotCollector",
     "DataEnvelope",
     "ExecutionReceipt",
     "FactNode",
@@ -167,6 +195,7 @@ __all__ = [
     "format_verify_markdown",
     "load_manifest",
     "get_engine_adapter",
+    "get_snapshot_collector",
     "render_spcs_bundle",
     "resolve_role_prompt",
     "run_lock_check",

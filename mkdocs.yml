@@ -1,6 +1,6 @@
 site_name: Glovebox
 site_description: Open, composable data-engineering sandbox definition with state carve-outs, logical time, governed tools, dual-layer agents, SPCS support, and slim OCI images.
-site_url: https://sgoley.github.io/glovebox/
+site_url: https://scottgoley.com/glovebox/docs/
 repo_url: https://github.com/sgoley/glovebox
 repo_name: sgoley/glovebox
 
@@ -50,6 +50,7 @@ markdown_extensions:
   - attr_list
 
 nav:
+  - Landing page: https://scottgoley.com/glovebox/
   - Overview:
       - Glovebox: index.md
       - Quickstart: quickstart.md

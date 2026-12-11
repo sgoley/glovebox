@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - "docs/**"
+      - "landing/**"
+      - "assets/**"
       - "mkdocs.yml"
       - "pyproject.toml"
       - ".github/workflows/docs.yml"
@@ -35,10 +37,15 @@ jobs:
         run: uv python install 3.12
       - name: Install documentation dependencies
         run: uv sync --group docs
-      - name: Build documentation
+      - name: Build documentation under /docs
         env:
           NO_MKDOCS_2_WARNING: "1"
-        run: uv run mkdocs build --strict
+        run: uv run mkdocs build --strict -d site/docs
+      - name: Assemble landing page
+        run: |
+          mkdir -p site/assets
+          cp landing/index.html landing/style.css landing/script.js site/
+          cp assets/hero.jpg assets/banner.svg site/assets/
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3

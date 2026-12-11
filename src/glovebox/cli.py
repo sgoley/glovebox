@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+import uuid
 from dataclasses import asdict
 from pathlib import Path
 
@@ -18,9 +19,12 @@ from glovebox.adapters import (
     AdapterNotBoundError,
     get_engine_adapter,
 )
+from glovebox.broker import HostBroker
 from glovebox.manifest import GloveboxManifest, Profile, load_manifest
+from glovebox.mcp_server import GloveboxMcpServer
 from glovebox.prompts import resolve_role_prompt
 from glovebox.protocols.engine import EngineAdapter
+from glovebox.runtime_loop import AgentLoopRunner, ClaudeAgentSDKDriver, HostSubprocessDriver
 from glovebox.sessions import SandboxCheckResult, SessionChainManager, SessionHandoff
 from glovebox.spcs import render_spcs_bundle
 from glovebox.verifiers import format_verify_markdown, run_verification_suite
@@ -612,6 +616,166 @@ def _cmd_prompt(args: argparse.Namespace) -> int:
     return 0
 
 
+def _host_broker(
+    manifest: GloveboxManifest,
+    profile_name: str | None,
+    workspace: Path,
+    fixtures: Path,
+    artifacts: Path,
+    run_id: str,
+) -> HostBroker:
+    selected_name, profile = _select_profile(manifest, profile_name)
+    adapter = get_engine_adapter(profile, workspace / ".glovebox" / "state", run_id=run_id)
+    return HostBroker(
+        manifest,
+        profile_name=selected_name,
+        workspace_dir=workspace,
+        fixtures_dir=fixtures,
+        artifacts_dir=artifacts,
+        run_id=run_id,
+        signing_key=os.environ.get("GLOVEBOX_SIGNING_KEY"),
+        engine_adapter=adapter,
+    )
+
+
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    try:
+        manifest = _load(args.manifest)
+        selected_name, _profile = _select_profile(manifest, args.profile)
+        workspace = Path(args.workspace or ".").expanduser().resolve()
+        fixtures = Path(args.fixtures or ".glovebox/fixtures").expanduser().resolve()
+        artifacts = Path(args.artifacts or ".glovebox/artifacts").expanduser().resolve()
+        broker = _host_broker(
+            manifest,
+            selected_name,
+            workspace,
+            fixtures,
+            artifacts,
+            run_id="mcp-" + uuid.uuid4().hex[:12],
+        )
+        server = GloveboxMcpServer(broker, role=args.role)
+        if args.transport == "stdio":
+            server.serve_stdio()
+        else:
+            socket_path = Path(args.socket or artifacts / "glovebox-mcp.sock")
+            server.serve_uds(socket_path)
+        return 0
+    except (AdapterNotBoundError, KeyError, OSError, RuntimeError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    try:
+        manifest = _load(args.manifest)
+        profile_name, _profile = _select_profile(manifest, args.profile)
+        workspace = Path(args.workspace or ".").expanduser().resolve()
+        fixtures = Path(args.fixtures or ".glovebox/fixtures").expanduser().resolve()
+        artifacts = Path(args.artifacts or ".glovebox/artifacts").expanduser().resolve()
+        run_id = "run-" + uuid.uuid4().hex[:12]
+        broker = _host_broker(manifest, profile_name, workspace, fixtures, artifacts, run_id)
+        runtime = manifest.agents.runtime if manifest.agents else None
+        adapter_name = runtime.adapter if runtime else "generic-mcp"
+        host_name = runtime.host if runtime else "local"
+        if args.dry_run:
+            prompt = resolve_role_prompt(
+                manifest,
+                "director",
+                manifest_dir=Path(args.manifest).expanduser().resolve().parent,
+                profile_name=profile_name,
+                extra_vars={"goal": args.goal},
+            )
+            workers = manifest.agents.workers if manifest.agents else {}
+            limits = broker.profile.limits
+            budgets = manifest.agents.budgets if manifest.agents else None
+            sessions = manifest.sessions
+            print("Director prompt:")
+            print(prompt)
+            print("\nWorker roster:")
+            if workers:
+                for name, worker in workers.items():
+                    operation_text = ",".join(worker.operations)
+                    tool_text = ",".join(worker.allowed_tools)
+                    print(f"  - {name}: operations={operation_text} tools={tool_text}")
+            else:
+                print("  none")
+            print("\nRuntime binding:")
+            print(f"  adapter: {adapter_name}")
+            print(f"  host: {host_name}")
+            print(f"  workspace: {workspace}")
+            print("\nMCP tool surface (director):")
+            print(json.dumps(broker.list_tools(role="director"), indent=2, sort_keys=True))
+            print("\nBudget limits:")
+            print(
+                json.dumps(
+                    {
+                        "profile": limits.model_dump(by_alias=True) if limits else {},
+                        "agent": budgets.model_dump(by_alias=True) if budgets else {},
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+            print("\nSession chain:")
+            print(
+                json.dumps(
+                    sessions.model_dump(by_alias=True) if sessions else {"mode": "single"},
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+            return 0
+
+        runtime_config = runtime.config if runtime else {}
+        if adapter_name == "claude-agent-sdk":
+            mcp_command = [
+                "glovebox",
+                "mcp",
+                str(Path(args.manifest).expanduser().resolve()),
+                "--profile",
+                profile_name,
+                "--workspace",
+                str(workspace),
+                "--fixtures",
+                str(fixtures),
+                "--artifacts",
+                str(artifacts),
+            ]
+            driver = ClaudeAgentSDKDriver(
+                manifest,
+                mcp_command=mcp_command,
+                profile_name=profile_name,
+                manifest_dir=Path(args.manifest).expanduser().resolve().parent,
+            )
+        elif adapter_name == "subprocess":
+            command = runtime_config.get("command")
+            if not command:
+                raise ValueError("agents.runtime.config.command is required for subprocess adapter")
+            driver = HostSubprocessDriver(command)
+        else:
+            raise ValueError(
+                f"Runtime adapter {adapter_name!r} needs a host integration; "
+                "use --dry-run to inspect its binding"
+            )
+        runner = AgentLoopRunner(
+            manifest,
+            broker,
+            driver,
+            profile_name=profile_name,
+            workspace_dir=workspace,
+            fixtures_dir=fixtures,
+            artifacts_dir=artifacts,
+            run_id=run_id,
+            manifest_dir=Path(args.manifest).expanduser().resolve().parent,
+        )
+        result = runner.run(args.goal)
+        print(json.dumps(result, sort_keys=True, indent=2, default=str))
+        return 0 if result.get("status") == "completed" else 1
+    except (AdapterNotBoundError, KeyError, OSError, RuntimeError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
 def _cmd_init(args: argparse.Namespace) -> int:
     target = Path("glovebox.yaml")
     if target.exists():
@@ -778,6 +942,27 @@ def build_parser() -> argparse.ArgumentParser:
     prompt.add_argument("--role", required=True, help="Role: director or worker:<name>")
     prompt.add_argument("--profile", help="Profile name exposed to prompt variables")
     prompt.set_defaults(handler=_cmd_prompt)
+
+    mcp = subcommands.add_parser("mcp", help="Serve governed host tools over MCP")
+    _manifest_arg(mcp)
+    mcp.add_argument("--profile", help="Profile to use")
+    mcp.add_argument("--role", help="Restrict tools to director or worker:<name>")
+    mcp.add_argument("--transport", choices=("stdio", "uds"), default="stdio")
+    mcp.add_argument("--socket", help="Unix domain socket path when --transport=uds")
+    mcp.add_argument("--workspace", help="Workspace directory")
+    mcp.add_argument("--fixtures", help="Read-only fixture directory")
+    mcp.add_argument("--artifacts", help="Artifact output directory")
+    mcp.set_defaults(handler=_cmd_mcp)
+
+    run = subcommands.add_parser("run", help="Run the configured Director and Worker loop")
+    _manifest_arg(run)
+    run.add_argument("--goal", required=True, help="Task goal for the Director")
+    run.add_argument("--profile", help="Profile to use")
+    run.add_argument("--dry-run", action="store_true", help="Print resolved runtime wiring")
+    run.add_argument("--workspace", help="Workspace directory")
+    run.add_argument("--fixtures", help="Read-only fixture directory")
+    run.add_argument("--artifacts", help="Artifact output directory")
+    run.set_defaults(handler=_cmd_run)
 
     spcs = subcommands.add_parser("spcs", help="Snowpark Container Services utilities")
     spcs_commands = spcs.add_subparsers(dest="spcs_command", required=True)
