@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="Glovebox — isolated data-engineering sandbox" width="100%">
+  <img src="assets/hero.jpg" alt="Glovebox — isolated data-engineering sandbox" width="100%">
 </p>
 
 <p align="center">
@@ -7,6 +7,7 @@
 </p>
 
 <p align="center">
+  <a href="https://sgoley.github.io/glovebox/"><img src="https://img.shields.io/badge/docs-GitHub%20Pages-0EA5E9?style=flat&colorA=222222" alt="Documentation"></a>
   <a href="spec/SPEC.md"><img src="https://img.shields.io/badge/spec-v1alpha1-58A6FF?style=flat&colorA=222222" alt="Spec v1alpha1"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-3FB950?style=flat&colorA=222222" alt="Apache-2.0 license"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.12%2B-3776AB?style=flat&colorA=222222" alt="Python 3.12+"></a>

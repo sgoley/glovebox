@@ -1,0 +1,71 @@
+site_name: Glovebox
+site_description: Open, composable data-engineering sandbox definition with state carve-outs, logical time, governed tools, dual-layer agents, SPCS support, and slim OCI images.
+site_url: https://sgoley.github.io/glovebox/
+repo_url: https://github.com/sgoley/glovebox
+repo_name: sgoley/glovebox
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: cyan
+      accent: blue
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: cyan
+      accent: blue
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.instant
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - tables
+  - toc:
+      permalink: true
+  - attr_list
+
+nav:
+  - Overview:
+      - Glovebox: index.md
+      - Quickstart: quickstart.md
+      - Architecture: architecture.md
+      - Agents & prompts: agents-and-prompts.md
+  - Deployments:
+      - Compare deployment patterns: deployments/index.md
+      - Local DuckDB: deployments/local-duckdb.md
+      - Snowflake SPCS: deployments/snowflake-spcs.md
+      - AWS S3 & Iceberg: deployments/aws-s3-iceberg.md
+      - Google BigQuery: deployments/bigquery.md
+      - Databricks: deployments/databricks.md
+  - Reference:
+      - Manifest: reference/manifest.md
+      - CLI: reference/cli.md
+      - Python API: reference/python-api.md
+  - Project:
+      - Conformance suite: conformance.md
+      - Prior art: prior-art.md
