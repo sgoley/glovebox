@@ -97,6 +97,8 @@ def check_namespace_policy(
         if not blocked:
             continue
         required = policy.get("requiredPredicates", policy.get("required_predicates", []))
+        if not required:
+            raise PermissionError(f"ad-hoc query against namespace {namespace!r} is blocked")
         missing = [
             str(token)
             for token in required
@@ -283,9 +285,7 @@ class CloudCarveOutAdapter(EngineAdapter):
         values: dict[str, str] = {"RUN_ID": run_id}
         for key, value in (template_vars or {}).items():
             canonical = str(key).upper()
-            if canonical not in _TEMPLATE_VARS:
-                raise ValueError(f"Unknown targetNamespace template variable: {key!r}")
-            if value is not None:
+            if canonical in _TEMPLATE_VARS and value is not None:
                 values[canonical] = str(value)
 
         def replace(match: re.Match[str]) -> str:

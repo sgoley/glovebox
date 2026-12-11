@@ -80,6 +80,16 @@ from glovebox.receipts import (
 )
 from glovebox.sessions import SandboxCheckResult, SessionChainManager, SessionHandoff
 from glovebox.spcs import SpcsConfig, SpcsRenderBundle, render_spcs_bundle
+from glovebox.verifiers import (
+    ProdDiffResult,
+    TableComparison,
+    compare_duckdb_tables,
+    evaluate_slim_escalation,
+    format_verify_markdown,
+    run_prod_diff,
+    run_verification_suite,
+    run_verify_gate,
+)
 
 __version__ = "0.1.0a1"
 
@@ -122,6 +132,7 @@ __all__ = [
     "OrphanSweepPolicy",
     "PinConfig",
     "PromptConfig",
+    "ProdDiffResult",
     "ProjectionConfig",
     "ProfileConfig",
     "OutputSpiller",
@@ -140,6 +151,7 @@ __all__ = [
     "SpcsRenderBundle",
     "SnapshotArtifact",
     "ToolInvocation",
+    "TableComparison",
     "ToolPolicy",
     "ToolPolicyViolationError",
     "ToolRegistry",
@@ -150,11 +162,17 @@ __all__ = [
     "VerifyGate",
     "WorkerAgentConfig",
     "__version__",
+    "compare_duckdb_tables",
+    "evaluate_slim_escalation",
+    "format_verify_markdown",
     "load_manifest",
     "get_engine_adapter",
     "render_spcs_bundle",
     "resolve_role_prompt",
     "run_lock_check",
+    "run_prod_diff",
+    "run_verification_suite",
+    "run_verify_gate",
     "sign_bundle",
     "sign_receipt",
     "verify_bundle",

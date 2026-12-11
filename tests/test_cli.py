@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
 
@@ -199,3 +200,155 @@ def test_selftest_fails_closed_on_forbidden_environment_key(monkeypatch, capsys)
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "present")
     assert main(["selftest"]) == 1
     assert "FAIL credential_environment" in capsys.readouterr().out
+
+
+def test_verify_markdown_writes_bundle_and_receipts(tmp_path: Path, capsys) -> None:
+    manifest = write_manifest(
+        tmp_path / "glovebox.yaml",
+        {
+            **manifest_data(),
+            "verify": [],
+        },
+    )
+    artifacts = tmp_path / "artifacts"
+    assert (
+        main(
+            [
+                "verify",
+                str(manifest),
+                "--format",
+                "markdown",
+                "--workspace",
+                str(tmp_path),
+                "--artifacts",
+                str(artifacts),
+            ]
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert "Glovebox verification: PASS" in output
+    assert (artifacts / "receipts" / "bundle.json").is_file()
+
+
+def test_lock_check_uses_manifest_files_and_cli_overrides(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import glovebox.lockcheck
+
+    calls = {}
+
+    def fake_lock_check(repo_dir, files, base_ref="main", mode="strict"):
+        calls.update(repo_dir=repo_dir, files=files, base_ref=base_ref, mode=mode)
+        return SimpleNamespace(
+            passed=True, summary="No lockfile drift", checked_files=[], mode=mode
+        )
+
+    monkeypatch.setattr(glovebox.lockcheck, "run_lock_check", fake_lock_check)
+    data = manifest_data()
+    data["lockCheck"] = {"enabled": True, "mode": "warn", "baseRef": "trunk", "files": ["uv.lock"]}
+    manifest = write_manifest(tmp_path / "glovebox.yaml", data)
+    assert main(["lock-check", str(manifest), "--repo-dir", str(tmp_path)]) == 0
+    assert calls["files"] == ["uv.lock"]
+    assert calls["base_ref"] == "trunk"
+    assert calls["mode"] == "warn"
+    assert "No lockfile drift" in capsys.readouterr().out
+
+
+def test_sweep_defaults_to_dry_run(tmp_path: Path, capsys) -> None:
+    data = manifest_data()
+    data["profiles"]["local"]["orphanSweep"] = {
+        "enabled": True,
+        "namespacePrefix": "tmp_",
+        "maxAgeMinutes": 30,
+    }
+    manifest = write_manifest(tmp_path / "glovebox.yaml", data)
+    assert main(["sweep", str(manifest), "--profile", "local"]) == 0
+    output = capsys.readouterr().out
+    assert "prefix tmp_" in output
+    assert "dry-run only" in output
+
+
+def test_session_handoff_emits_patch_and_markdown(tmp_path: Path, monkeypatch, capsys) -> None:
+    from glovebox.sessions import SessionChainManager
+
+    def fake_emit(self, base_ref="HEAD", out_path=None):
+        target = out_path or self._configured_path(self.config.change_patch_path, "change.patch")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("", encoding="utf-8")
+        self.last_patch_sha256 = "empty-patch"
+        return target
+
+    monkeypatch.setattr(SessionChainManager, "emit_change_patch", fake_emit)
+    manifest = write_manifest(tmp_path / "glovebox.yaml", manifest_data())
+    artifacts = tmp_path / "artifacts"
+    assert (
+        main(
+            [
+                "session",
+                "handoff",
+                str(manifest),
+                "--workspace",
+                str(tmp_path),
+                "--artifacts",
+                str(artifacts),
+                "--goal",
+                "Review the change",
+            ]
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert "change patch:" in output
+    assert "handoff:" in output
+    assert (artifacts / "change.patch").is_file()
+    assert "Review the change" in (artifacts / "handoff.md").read_text(encoding="utf-8")
+
+
+def test_hold_shows_local_adapter_plan(tmp_path: Path, capsys) -> None:
+    manifest = write_manifest(tmp_path / "glovebox.yaml")
+    assert (
+        main(
+            [
+                "hold",
+                str(manifest),
+                "--profile",
+                "local",
+                "--run-id",
+                "review-1",
+                "--retain-hours",
+                "24",
+            ]
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert "run=review-1" in output
+    assert "does not support retention holds" in output
+
+
+def test_snapshot_pull_uses_configured_local_dbt_artifacts(tmp_path: Path, capsys) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "manifest.json").write_text('{"nodes": {}}', encoding="utf-8")
+    data = manifest_data()
+    data["upstreamSnapshots"] = [
+        {
+            "id": "dbt-state",
+            "source": "dbt-artifacts",
+            "mountPath": "/fixtures/dbt",
+            "artifacts": ["manifest.json"],
+            "config": {"sourceDir": str(source)},
+        }
+    ]
+    manifest = write_manifest(tmp_path / "glovebox.yaml", data)
+    output_dir = tmp_path / "snapshots"
+    assert (
+        main(["snapshot", "pull", str(manifest), "--out-dir", str(output_dir), "--id", "dbt-state"])
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert str(output_dir / "dbt-state" / "manifest.json") in output
+    assert (output_dir / "dbt-state" / "manifest.json").read_text(
+        encoding="utf-8"
+    ) == '{"nodes": {}}'

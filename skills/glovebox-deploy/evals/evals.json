@@ -1,0 +1,41 @@
+{
+  "skill_name": "glovebox-deploy",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "We want a production-shaped Snowflake run inside SPCS. Tell me which topology to choose, how to mirror and render the image, how the sandbox identity differs from the harness, and what network and sweep settings keep it zero-egress.",
+      "expected_output": "A least-privilege SPCS deployment sequence with exact commands and accurate topology details.",
+      "files": [],
+      "expectations": [
+        "Recommends two-service and explains the harness/sandbox role split and per-service OAuth token.",
+        "Uses push-to-spcs.sh with --source and --target, and glovebox spcs render with --profile and --out-dir.",
+        "Sets Cortex inference, network none, and empty externalAccessIntegrations for zero egress.",
+        "Mentions the generated hourly CREATE TASK sweeper and requires reviewing generated SQL before applying."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Design an AWS Iceberg preview environment that can read canonical Parquet, write a disposable branch, and must never see a payroll canary. It will run DuckDB with an agent hosted on AgentCore. Include IAM prefix policy, expiry, and the credential boundary.",
+      "expected_output": "A prefix-scoped S3/Iceberg/DuckDB design with explicit forbidden denies and brokered identity.",
+      "files": [],
+      "expectations": [
+        "Separates baseline/, forbidden/, and _sandbox_<RUN_ID>/ prefixes.",
+        "Adds explicit deny rules for forbidden listing and object access and confines writes to the sandbox prefix.",
+        "Keeps credentials in the host broker/workload identity and states AgentCore does not expand tool authority.",
+        "Scopes lifecycle expiry only to sandbox data and describes Arrow/Parquet as bounded interchange."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "I need the same BigQuery run to create raw, cleansed, modeled, and output datasets, with external tables in raw and a review hold. What manifest guardrails and IAM/job controls should I set?",
+      "expected_output": "A namespace family and external-table policy design with BigQuery expiration and billing guardrails.",
+      "files": [],
+      "expectations": [
+        "Uses namespaceSuffixes to make all datasets one atomic lifecycle family.",
+        "Preserves default_partition_expiration_ms = NULL and aligns default_table_expiration_ms with TTL.",
+        "Requires maximum_bytes_billed on every job and names the maxBytesBilled/maxTotalBytesBilled limits.",
+        "Explains raw namespace externalTable, blockAdHocQueries, requiredPredicates, and DDL redirection fields."
+      ]
+    }
+  ]
+}

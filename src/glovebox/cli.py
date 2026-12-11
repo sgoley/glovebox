@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import sys
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 
 import yaml
@@ -19,7 +21,9 @@ from glovebox.adapters import (
 from glovebox.manifest import GloveboxManifest, Profile, load_manifest
 from glovebox.prompts import resolve_role_prompt
 from glovebox.protocols.engine import EngineAdapter
+from glovebox.sessions import SandboxCheckResult, SessionChainManager, SessionHandoff
 from glovebox.spcs import render_spcs_bundle
+from glovebox.verifiers import format_verify_markdown, run_verification_suite
 
 
 def _manifest_arg(parser: argparse.ArgumentParser) -> None:
@@ -126,6 +130,315 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         return 1
     print(f"manifest valid: {args.manifest} ({manifest.name})")
     return 0
+
+
+def _artifact_dir(args: argparse.Namespace) -> Path:
+    return Path(getattr(args, "artifacts", ".glovebox/artifacts")).expanduser().resolve()
+
+
+def _session_manager(
+    manifest: GloveboxManifest, workspace: Path, artifacts: Path
+) -> SessionChainManager:
+    from glovebox.manifest import SessionsConfig
+
+    return SessionChainManager(workspace, artifacts, manifest.sessions or SessionsConfig())
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    try:
+        manifest = _load(args.manifest)
+        _name, profile = _select_profile(manifest, args.profile)
+        workspace = Path(args.workspace or ".").expanduser().resolve()
+        artifacts = _artifact_dir(args)
+        signing_key = None
+        if args.sign_key_env:
+            signing_key = os.environ.get(args.sign_key_env)
+            if signing_key is None:
+                raise ValueError(
+                    f"Signing key environment variable is not set: {args.sign_key_env}"
+                )
+        bundle, results = run_verification_suite(
+            manifest,
+            profile=profile,
+            workspace_dir=workspace,
+            signing_key=signing_key,
+        )
+        receipts_dir = artifacts / "receipts"
+        for receipt in bundle.receipts:
+            receipt.write(receipts_dir)
+        bundle.write(receipts_dir / "bundle.json")
+        if args.emit_patch or args.emit_check:
+            manager = _session_manager(manifest, workspace, artifacts)
+            patch_path = None
+            if args.emit_patch:
+                patch_path = manager.emit_change_patch()
+                print(f"change patch: {patch_path}", file=sys.stderr)
+            if args.emit_check:
+                check = SandboxCheckResult(
+                    patch_sha256=manager.patch_sha256 or "",
+                    verification_gate_results={
+                        result.gate: {
+                            "status": result.status.value,
+                            "message": result.message,
+                        }
+                        for result in results
+                    },
+                    receipt_ids=[receipt.receipt_id for receipt in bundle.receipts],
+                    passed=all(result.status.value == "passed" for result in results),
+                    summary="verification passed"
+                    if all(result.status.value == "passed" for result in results)
+                    else "verification failed",
+                )
+                check_path = manager.write_sandbox_check(check)
+                print(f"sandbox check: {check_path}", file=sys.stderr)
+            if patch_path is not None and not args.emit_check:
+                pass
+        if args.format == "markdown":
+            print(format_verify_markdown(bundle, results), end="")
+        elif args.format == "json":
+            print(
+                json.dumps(
+                    {
+                        "bundle": asdict(bundle),
+                        "results": [
+                            {
+                                "gate": result.gate,
+                                "status": result.status.value,
+                                "message": result.message,
+                                "details": result.details,
+                            }
+                            for result in results
+                        ],
+                    },
+                    sort_keys=True,
+                    default=str,
+                )
+            )
+        else:
+            for result in results:
+                print(
+                    f"{'PASS' if result.status.value == 'passed' else 'FAIL'} "
+                    f"{result.gate}: {result.message}"
+                )
+            print(f"receipts: {receipts_dir}")
+        return 0 if all(result.status.value == "passed" for result in results) else 1
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+def _cmd_lock_check(args: argparse.Namespace) -> int:
+    try:
+        manifest = _load(args.manifest)
+        lock = manifest.lock_check
+        repo_dir = Path(args.repo_dir or ".").expanduser().resolve()
+        files = lock.files if lock else ["poetry.lock", "uv.lock", "package-lock.yml"]
+        base_ref = args.base_ref or (lock.base_ref if lock else "main")
+        mode = args.mode or (lock.mode if lock else "strict")
+        from glovebox.lockcheck import run_lock_check
+
+        report = run_lock_check(repo_dir, files, base_ref=base_ref, mode=mode)
+        print(report.summary)
+        if report.mode == "warn" and any(
+            item.status != "unchanged" for item in report.checked_files
+        ):
+            print("warning: lockfile drift is allowed in warn mode")
+        return 0 if report.passed else 1
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+def _cmd_sweep(args: argparse.Namespace) -> int:
+    try:
+        manifest = _load(args.manifest)
+        _name, profile = _select_profile(manifest, args.profile)
+        policy = profile.orphan_sweep
+        prefix = args.prefix or (policy.namespace_prefix if policy else None)
+        max_age = (
+            args.max_age_minutes
+            if args.max_age_minutes is not None
+            else policy.max_age_minutes
+            if policy
+            else 180
+        )
+        if max_age < 1:
+            raise ValueError("max-age-minutes must be at least 1")
+        if not prefix:
+            try:
+                prefix = str(get_engine_adapter(profile, run_id="sweep").orphan_prefix)
+            except (KeyError, ValueError, AttributeError):
+                prefix = "_sandbox_"
+        adapter = get_engine_adapter(profile, Path(".glovebox/state"), run_id="sweep")
+        if not args.execute:
+            if callable(getattr(adapter, "plan_orphan_sweep", None)):
+                for step in adapter.plan_orphan_sweep(prefix, max_age):
+                    print(step)
+            else:
+                print(f"would sweep namespaces with prefix {prefix} older than {max_age} minutes")
+            print("dry-run only; pass --execute to delete candidates")
+            return 0
+        removed = adapter.sweep_orphans(prefix, max_age)
+        print(f"deleted {len(removed)} orphan(s): " + (", ".join(removed) if removed else "none"))
+        return 0
+    except (AdapterNotBoundError, KeyError, OSError, RuntimeError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+def _cmd_hold(args: argparse.Namespace) -> int:
+    try:
+        manifest = _load(args.manifest)
+        _name, profile = _select_profile(manifest, args.profile)
+        if args.retain_hours < 1:
+            raise ValueError("retain-hours must be at least 1")
+        adapter = get_engine_adapter(profile, Path(".glovebox/state"), run_id=args.run_id)
+        family = getattr(
+            adapter, "namespace_family", [getattr(adapter, "target_namespace", "local")]
+        )
+        print(
+            f"retention hold: run={args.run_id} retainHours={args.retain_hours} "
+            f"namespaceFamily={','.join(map(str, family))}"
+        )
+        hold = getattr(adapter, "hold", None)
+        if not callable(hold):
+            print("this engine adapter does not support retention holds; plan only")
+            return 0
+        try:
+            records = hold(args.retain_hours)
+        except AdapterNotBoundError as exc:
+            print(f"dry-run only; no hold applied: {exc}")
+            return 0
+        print(json.dumps(records, sort_keys=True, default=str))
+        return 0
+    except (KeyError, OSError, RuntimeError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+def _cmd_session(args: argparse.Namespace) -> int:
+    try:
+        manifest = _load(args.manifest)
+        workspace = Path(args.workspace or ".").expanduser().resolve()
+        artifacts = Path(args.artifacts or ".glovebox/artifacts").expanduser().resolve()
+        manager = _session_manager(manifest, workspace, artifacts)
+        if args.session_command == "init":
+            parent = args.parent_patch or (
+                manifest.sessions.parent_change_patch if manifest.sessions else None
+            )
+            if parent:
+                manager.apply_parent_patch(Path(parent).expanduser())
+                print(f"applied parent patch: {parent}")
+            handoff = SessionHandoff(
+                goal=args.goal or "Continue the current workspace task.",
+                parent_patch_ref=str(parent) if parent else None,
+                session_id=args.session_id,
+            )
+            path = manager.write_handoff(handoff)
+            print(f"session initialized: {path}")
+            return 0
+        if args.session_command == "handoff":
+            patch = manager.emit_change_patch(args.base_ref)
+            manager.write_handoff(
+                SessionHandoff(
+                    goal=args.goal,
+                    progress=args.progress,
+                    open_issues=args.open_issue,
+                    next_steps=args.next_step,
+                    parent_patch_ref=args.parent_patch,
+                    receipt_ids=args.receipt_id,
+                    session_id=args.session_id,
+                )
+            )
+            handoff_path = manager._configured_path(
+                manifest.sessions.handoff_path if manifest.sessions else "/artifacts/handoff.md",
+                "handoff.md",
+            )
+            print(f"change patch: {patch}")
+            print(f"handoff: {handoff_path}")
+            return 0
+        if args.session_command == "check":
+            configured = (
+                manifest.sessions.sandbox_check_path
+                if manifest.sessions
+                else "/artifacts/sandbox-check.json"
+            )
+            path = (
+                Path(args.check_file).expanduser()
+                if args.check_file
+                else manager._configured_path(configured, "sandbox-check.json")
+            )
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                not isinstance(payload, dict)
+                or "passed" not in payload
+                or not isinstance(payload["passed"], bool)
+            ):
+                raise ValueError(
+                    "sandbox-check.json must be an object with a boolean 'passed' field"
+                )
+            print(
+                f"{'PASS' if payload['passed'] else 'FAIL'} sandbox check: "
+                f"{payload.get('summary', path)}"
+            )
+            return 0 if payload["passed"] else 1
+        raise ValueError(f"unknown session command: {args.session_command}")
+    except (OSError, json.JSONDecodeError, RuntimeError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+def _cmd_snapshot_pull(args: argparse.Namespace) -> int:
+    try:
+        manifest = _load(args.manifest)
+        module = importlib.import_module("glovebox.collectors")
+        output = Path(args.out_dir or ".glovebox/snapshots").expanduser().resolve()
+        pull = next(
+            (
+                getattr(module, name, None)
+                for name in ("pull_snapshots", "collect_snapshots", "pull")
+                if callable(getattr(module, name, None))
+            ),
+            None,
+        )
+        if pull is not None:
+            result = pull(manifest, snapshot_id=args.id, out_dir=output)
+            print(json.dumps(result, sort_keys=True, default=str))
+            return 0
+
+        factory = getattr(module, "get_snapshot_collector", None)
+        if not callable(factory):
+            print(
+                "No snapshot pull runner is available; configure a collector endpoint "
+                "and credentials.",
+                file=sys.stderr,
+            )
+            return 1
+        snapshots = [
+            snapshot
+            for snapshot in manifest.upstream_snapshots
+            if args.id is None or snapshot.id == args.id
+        ]
+        if not snapshots:
+            raise ValueError("No configured upstream snapshot matches the requested id")
+        collected = []
+        for snapshot in snapshots:
+            configured = snapshot.model_copy(update={"mount_path": str(output / snapshot.id)})
+            collector = factory(configured)
+            artifacts = collector.collect(configured)
+            collected.extend(str(artifact.path) for artifact in artifacts)
+        print(json.dumps({"collected": collected}, sort_keys=True))
+        return 0
+    except ModuleNotFoundError:
+        print(
+            "No live snapshot collector is configured. Add a collector endpoint and "
+            "credentials, then retry.",
+            file=sys.stderr,
+        )
+        return 1
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
 
 
 def _cmd_info(args: argparse.Namespace) -> int:
@@ -485,7 +798,82 @@ def build_parser() -> argparse.ArgumentParser:
     selftest.add_argument("--json", action="store_true")
     selftest.set_defaults(handler=_cmd_selftest)
 
-    for command in ("up", "seed", "reset", "verify", "down"):
+    verify = subcommands.add_parser("verify", help="Run manifest verification gates")
+    _manifest_arg(verify)
+    verify.add_argument("--profile", help="Profile to use")
+    verify.add_argument("--format", choices=("text", "json", "markdown"), default="text")
+    verify.add_argument("--workspace", help="Workspace directory for commands and source files")
+    verify.add_argument("--artifacts", help="Artifact output directory")
+    verify.add_argument("--sign-key-env", help="Environment variable containing an HMAC key")
+    verify.add_argument("--emit-check", action="store_true", help="Write sandbox-check.json")
+    verify.add_argument("--emit-patch", action="store_true", help="Write change.patch")
+    verify.set_defaults(handler=_cmd_verify)
+
+    sweep = subcommands.add_parser("sweep", help="Plan or execute orphan cleanup")
+    _manifest_arg(sweep)
+    sweep.add_argument("--profile", required=True, help="Profile to use")
+    sweep.add_argument("--prefix", help="Namespace or filesystem prefix")
+    sweep.add_argument("--max-age-minutes", type=int, help="Minimum orphan age")
+    sweep.add_argument("--execute", action="store_true", help="Delete the planned candidates")
+    sweep.set_defaults(handler=_cmd_sweep)
+
+    hold = subcommands.add_parser("hold", help="Apply or display a review retention hold")
+    _manifest_arg(hold)
+    hold.add_argument("--profile", required=True, help="Profile to use")
+    hold.add_argument("--run-id", required=True, help="Run identifier whose namespace to hold")
+    hold.add_argument("--retain-hours", required=True, type=int, help="Retention period")
+    hold.set_defaults(handler=_cmd_hold)
+
+    lock_check = subcommands.add_parser("lock-check", help="Check dependency lockfile drift")
+    _manifest_arg(lock_check)
+    lock_check.add_argument("--repo-dir", help="Repository root (defaults to current directory)")
+    lock_check.add_argument("--base-ref", help="Git base reference")
+    lock_check.add_argument("--mode", choices=("strict", "warn"), help="Drift policy")
+    lock_check.set_defaults(handler=_cmd_lock_check)
+
+    session = subcommands.add_parser("session", help="Manage sequential workspace sessions")
+    session_commands = session.add_subparsers(dest="session_command", required=True)
+    session_init = session_commands.add_parser(
+        "init", help="Initialize a session and apply a parent patch"
+    )
+    _manifest_arg(session_init)
+    session_init.add_argument("--workspace", help="Repository or workspace directory")
+    session_init.add_argument("--artifacts", help="Artifact directory")
+    session_init.add_argument("--parent-patch", help="Patch from a preceding session")
+    session_init.add_argument("--goal", help="Session goal")
+    session_init.add_argument("--session-id", help="Session identifier")
+    session_init.set_defaults(handler=_cmd_session)
+    session_handoff = session_commands.add_parser(
+        "handoff", help="Emit patch and handoff artifacts"
+    )
+    _manifest_arg(session_handoff)
+    session_handoff.add_argument("--workspace", help="Repository or workspace directory")
+    session_handoff.add_argument("--artifacts", help="Artifact directory")
+    session_handoff.add_argument("--base-ref", default="HEAD", help="Git reference for patch")
+    session_handoff.add_argument("--goal", default="Continue the current workspace task.")
+    session_handoff.add_argument("--progress", action="append", default=[])
+    session_handoff.add_argument("--open-issue", action="append", default=[])
+    session_handoff.add_argument("--next-step", action="append", default=[])
+    session_handoff.add_argument("--receipt-id", action="append", default=[])
+    session_handoff.add_argument("--parent-patch")
+    session_handoff.add_argument("--session-id")
+    session_handoff.set_defaults(handler=_cmd_session)
+    session_check = session_commands.add_parser("check", help="Validate sandbox-check.json")
+    _manifest_arg(session_check)
+    session_check.add_argument("--workspace", help="Repository or workspace directory")
+    session_check.add_argument("--artifacts", help="Artifact directory")
+    session_check.add_argument("--check-file", help="Explicit sandbox-check.json path")
+    session_check.set_defaults(handler=_cmd_session)
+
+    snapshot = subcommands.add_parser("snapshot", help="Manage upstream snapshots")
+    snapshot_commands = snapshot.add_subparsers(dest="snapshot_command", required=True)
+    snapshot_pull = snapshot_commands.add_parser("pull", help="Pull configured read-only snapshots")
+    _manifest_arg(snapshot_pull)
+    snapshot_pull.add_argument("--id", help="Pull one configured snapshot")
+    snapshot_pull.add_argument("--out-dir", help="Snapshot output directory")
+    snapshot_pull.set_defaults(handler=_cmd_snapshot_pull)
+
+    for command in ("up", "seed", "reset", "down"):
         lifecycle = subcommands.add_parser(command, help=f"{command} sandbox lifecycle")
         _manifest_arg(lifecycle)
         lifecycle.add_argument("--profile", help="Profile to use")

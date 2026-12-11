@@ -19,6 +19,9 @@ _REGION = re.compile(r"[A-Za-z0-9-]+")
 def _value(record: Any, name: str, default: Any = None) -> Any:
     if isinstance(record, dict):
         return record.get(name, default)
+    keys = getattr(record, "keys", None)
+    if callable(keys) and name in keys():
+        return record[name]
     return getattr(record, name, default)
 
 
@@ -195,6 +198,15 @@ class BigQueryExecutor:
             if not dataset_id or not str(dataset_id).startswith(prefix):
                 continue
             dataset_id = str(dataset_id)
+            project = _first_value(item, "project") or self.project
+            try:
+                item = client.get_dataset(self._dataset_reference(str(project), dataset_id))
+            except AttributeError:
+                pass
+            except Exception as exc:
+                if "NotFound" not in type(exc).__name__ and not isinstance(exc, KeyError):
+                    raise
+                continue
             labels = dict(_value(item, "labels", None) or {})
             expires_at = _epoch_seconds(labels.get("glovebox_expires_at"))
             created_at = _epoch_seconds(
@@ -217,7 +229,6 @@ class BigQueryExecutor:
 
             result["candidates"].append(dataset_id)
             if not dry_run:
-                project = _first_value(item, "project") or self.project
                 client.delete_dataset(
                     self._dataset_reference(str(project), dataset_id),
                     delete_contents=True,
@@ -302,13 +313,11 @@ WHERE EXISTS (
         return bigquery
 
     def _split_dataset(self, dataset: str) -> tuple[str, str]:
-        parts = str(dataset).split(".")
-        if len(parts) == 2:
-            project, dataset_id = parts
-        elif len(parts) == 1:
-            project, dataset_id = self.project, parts[0]
+        value = str(dataset)
+        if "." in value:
+            project, dataset_id = value.rsplit(".", 1)
         else:
-            raise ValueError(f"invalid BigQuery dataset name: {dataset!r}")
+            project, dataset_id = self.project, value
         if not project or not dataset_id:
             raise ValueError(f"BigQuery dataset requires project and dataset id: {dataset!r}")
         return str(project), str(dataset_id)
@@ -372,6 +381,17 @@ class BigQueryEngineAdapter(CloudCarveOutAdapter):
         super().__init__(profile, run_id=run_id, template_vars=template_vars)
         self.executor = executor
 
+    @classmethod
+    def from_profile(
+        cls,
+        profile: Profile,
+        *,
+        run_id: str | None = None,
+        template_vars: dict[str, Any] | None = None,
+        executor: BigQueryExecutor | None = None,
+    ) -> BigQueryEngineAdapter:
+        return cls(profile, run_id=run_id, template_vars=template_vars, executor=executor)
+
     @property
     def project(self) -> str:
         return str(self.engine_options.get("project") or "<project>")
@@ -387,6 +407,12 @@ class BigQueryEngineAdapter(CloudCarveOutAdapter):
     @property
     def qualified_datasets(self) -> list[str]:
         return [f"{self.project}.{dataset}" for dataset in self.namespace_family]
+
+    @property
+    def executor_datasets(self) -> list[str]:
+        if self.project == "<project>":
+            return list(self.namespace_family)
+        return list(self.qualified_datasets)
 
     def plan_provision(self) -> list[str]:
         ttl_ms = int(self.profile.ttl_minutes or 0) * 60 * 1000
@@ -436,7 +462,7 @@ class BigQueryEngineAdapter(CloudCarveOutAdapter):
             self._raise_unbound("provision the carve-out")
         location = None if self.location == "<location>" else self.location
         records = self.executor.provision_family(
-            self.namespace_family,
+            self.executor_datasets,
             ttl_minutes=int(self.profile.ttl_minutes or 0),
             git_sha=self.engine_options.get("gitSha") or self.engine_options.get("git_sha"),
             run_id=self.run_id,
@@ -463,7 +489,7 @@ class BigQueryEngineAdapter(CloudCarveOutAdapter):
     def teardown(self) -> None:
         if self.executor is None:
             self._raise_unbound("tear down the carve-out")
-        self.executor.teardown_family(self.namespace_family, delete_contents=True)
+        self.executor.teardown_family(self.executor_datasets, delete_contents=True)
 
     def hold(self, retain_hours: int | None = None) -> list[dict[str, Any]]:
         if self.executor is None:
@@ -471,7 +497,7 @@ class BigQueryEngineAdapter(CloudCarveOutAdapter):
         hours = retain_hours or self.retain_hours
         if hours is None or hours < 1:
             raise ValueError("retain_hours must be at least 1")
-        return self.executor.hold_family(self.namespace_family, retain_hours=hours)
+        return self.executor.hold_family(self.executor_datasets, retain_hours=hours)
 
     def sweep_orphans(self, prefix: str, max_age_minutes: int) -> list[str]:
         self._validate_sweep_arguments(prefix, max_age_minutes)

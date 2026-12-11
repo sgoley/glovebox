@@ -1,0 +1,41 @@
+{
+  "skill_name": "glovebox-eval",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "I need to run Glovebox's live DuckDB conformance suite in a container and keep a JSON report for CI. Give me the command and explain what each of its five phases must prove, including the exact mutation and query-audit checks.",
+      "expected_output": "The exact module invocation with supported options, five phase names, and no-more-no-less acceptance criteria.",
+      "files": [],
+      "expectations": [
+        "Uses uv run python -m conformance.runner --substrate duckdb-local with --container, --image, and --report options.",
+        "Lists all five phase names in their actual sequence.",
+        "Requires expected and actual mutation sets, schema/row/checksum, PII/canary, baseline/forbidden, and namespace checks.",
+        "Requires 1:1 host-ledger to audit-log reconciliation and notes current workload probes are DuckDB-local only."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "A pipeline patch passed dbt tests but we need to prove it matches production as of a fixed time, has a passing ticket bundle, and is safe to merge. Explain how prod-diff, pin T, change.patch, handoff.md, and sandbox-check.json fit together.",
+      "expected_output": "An independent harness-owned production diff and a complete ticket acceptance evidence bundle tied to one immutable pin.",
+      "files": [],
+      "expectations": [
+        "Keeps prod-diff harness-owned and uses one pin T for source, production manifest, and warehouse time travel.",
+        "Requires change.patch digest, handoff contents, sandbox-check pass, and receipt IDs.",
+        "Rejects unpinned live production comparisons and agent-held production credentials.",
+        "Does not treat dbt tests or agent prose as complete acceptance evidence."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Review this receipt bundle before merge. What should `glovebox.receipts.verify_bundle` check for the expected source tree, baseline, signature, and gates, and how do we handle different merge commit SHAs with identical content?",
+      "expected_output": "Correct API invocation guidance and a complete signed receipt acceptance checklist.",
+      "files": [],
+      "expectations": [
+        "Names the Python API glovebox.receipts.verify_bundle and does not invent a CLI command.",
+        "Requires a host key or signature callback and keeps allow_unsigned false.",
+        "Checks git_tree_sha, baseline_sha, receipt fingerprints/signatures, embedded consistency, and required passed gates.",
+        "Explains a matching tree SHA identifies identical content across different merge commit SHAs."
+      ]
+    }
+  ]
+}

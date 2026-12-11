@@ -1,0 +1,41 @@
+{
+  "skill_name": "glovebox-usage",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "I have a dbt BigQuery repo and want to use Glovebox without forking it. Show me a minimal downstream glovebox.yaml with a local profile and shared extends overlays, the right base-image pattern, and the commands to validate, inspect, plan, and start the local sandbox. Tell me which parts are only plans versus actually implemented.",
+      "expected_output": "A downstream manifest and Dockerfile pattern plus accurate CLI commands and explicit implementation caveats.",
+      "files": [],
+      "expectations": [
+        "Uses specVersion v1alpha1 and left-to-right extends overlays with list replacement semantics.",
+        "Uses ghcr.io/<owner>/glovebox:dbt-bigquery and keeps credentials out of the image.",
+        "Distinguishes validate/info/plan from executable local DuckDB up/reset/down behavior.",
+        "Does not claim cloud provisioning or verify execution is implemented by the current CLI."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Help me pin a dbt slim run to one production point in time. I have a captured state artifact, a Git merge commit, and want changed models plus descendants with unchanged upstream nodes deferred. Include the manifest fields and explain when the run must become full.",
+      "expected_output": "A unified pin T and transform configuration using the schema's exact fields, with correct merge-tree and escalation guidance.",
+      "files": [],
+      "expectations": [
+        "Names pin gitTreeSha and timeTravelAt and treats the pin as one consistent source/manifest/warehouse reference.",
+        "Uses transform.stateSnapshotId, defer, favorState, and selection state:modified+.",
+        "Connects defer/favorState to --defer --favor-state without claiming an implemented transform CLI.",
+        "Identifies conservative full-run triggers such as removed models, lock drift, and missing baseline coverage."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Can I run `glovebox sweep`, `glovebox hold`, `glovebox session`, and `glovebox lock-check` after my job? I need an orphan cleanup, 24-hour review window, lockfile enforcement, and a handoff patch for the next agent.",
+      "expected_output": "A concise correction mapping each request to its declarative field or harness/runtime surface and stating current CLI limitations.",
+      "files": [],
+      "expectations": [
+        "Does not invent any of the four requested CLI subcommands.",
+        "Maps cleanup to orphanSweep and the harness-owned sweep_orphans action.",
+        "Maps review retention to retainHours and lockfile drift to lockCheck plus the lock-check verification gate.",
+        "Maps sequential handoff to sessions mode chain and the handoff.md/change.patch/sandbox-check.json artifacts."
+      ]
+    }
+  ]
+}

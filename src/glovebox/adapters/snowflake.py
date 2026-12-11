@@ -83,15 +83,17 @@ class SnowflakeEngineAdapter(CloudCarveOutAdapter):
             raise ValueError("plan_prod_diff requires at least one table")
         if not prod_namespace or not _SAFE_RELATION.fullmatch(prod_namespace):
             raise ValueError(f"Invalid production namespace: {prod_namespace!r}")
-        travel = self.time_travel_clause(time_travel_at) if time_travel_at else ""
+        pin = time_travel_at or self.time_travel_at
+        travel = self.time_travel_clause(pin) if pin else ""
         steps = []
         for table in table_names:
             if not table or not _SAFE_RELATION.fullmatch(table):
                 raise ValueError(f"Invalid table name for prod diff: {table!r}")
-            sandbox_relation = table if "." in table else f"{self.target_namespace}.{table}"
+            fully_qualified = len(table.split(".")) >= 3
+            sandbox_relation = table if fully_qualified else f"{self.target_namespace}.{table}"
             prod_relation = (
                 table
-                if table.startswith(f"{prod_namespace}.")
+                if fully_qualified or table.startswith(f"{prod_namespace}.")
                 else f"{prod_namespace}.{table}"
             )
             pinned_prod = f"{prod_relation} {travel}".rstrip()

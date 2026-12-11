@@ -376,10 +376,8 @@ def test_check_namespace_policy_blocks_unpredicated_external_table_query() -> No
 def test_execute_readonly_enforces_namespace_policy_before_unbound_error() -> None:
     adapter = cloud_adapter(
         "bigquery",
-        engineOptions={
-            "namespacePolicies": {
-                "raw": {"block_ad_hoc_queries": True, "required_predicates": ["_FILE_NAME"]}
-            }
+        namespacePolicies={
+            "raw": {"blockAdHocQueries": True, "requiredPredicates": ["_FILE_NAME"]}
         },
     )
     with pytest.raises(PermissionError, match="_FILE_NAME"):
@@ -389,10 +387,8 @@ def test_execute_readonly_enforces_namespace_policy_before_unbound_error() -> No
 def test_bigquery_dataset_family_planning_renders_every_dataset() -> None:
     adapter = cloud_adapter(
         "bigquery",
-        engineOptions={
-            "namespaceSuffixes": ["", "_cleansed", "_modeled"],
-            "project": "unit-project",
-        },
+        namespaceSuffixes=["", "_cleansed", "_modeled"],
+        engineOptions={"project": "unit-project"},
     )
     provision = adapter.plan_provision()
     creates = [step for step in provision if step.startswith("create ephemeral BigQuery dataset")]
@@ -646,14 +642,23 @@ def test_snowflake_plan_prod_diff_covers_row_schema_and_hash_at_pin() -> None:
     pin_clause = "AT(TIMESTAMP => '2026-01-02T03:04:05+00:00'::TIMESTAMP_TZ)"
     assert all(pin_clause in step for step in steps)
 
+    configured = cloud_adapter(
+        "snowflake",
+        engineOptions={"sourceDatabase": "ANALYTICS"},
+        timeTravelAt="2026-01-02T03:04:05+00:00",
+    )
+    assert any(pin_clause in step for step in configured.plan_prod_diff(
+        ["orders"], prod_namespace="ANALYTICS_PROD"
+    ))
+
 
 def test_snowflake_hybrid_plan_includes_dbt_defer_and_time_travel() -> None:
     adapter = cloud_adapter(
         "snowflake",
+        timeTravelAt="2026-01-02T03:04:05+00:00",
         engineOptions={
             "sourceDatabase": "ANALYTICS",
             "deferManifestUri": "s3://artifacts/prod/manifest.json",
-            "timeTravelAt": "2026-01-02T03:04:05+00:00",
         },
     )
 
