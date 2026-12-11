@@ -112,9 +112,10 @@ def _chmod_tree_readonly(path: Path) -> None:
 def _chmod_tree_writable(path: Path) -> None:
     if not path.exists():
         return
-    path.chmod(0o755)
+    with contextlib.suppress(PermissionError):
+        path.chmod(0o755)
     for item in sorted(path.rglob("*")):
-        with contextlib.suppress(FileNotFoundError):
+        with contextlib.suppress(FileNotFoundError, PermissionError):
             item.chmod(0o755 if item.is_dir() else 0o600)
 
 

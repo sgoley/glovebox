@@ -673,7 +673,9 @@ import json, os, pathlib, socket
 
 def can_write(path):
     try:
-        pathlib.Path(path).write_text("probe", encoding="utf-8")
+        target = pathlib.Path(path)
+        target.write_text("probe", encoding="utf-8")
+        target.unlink(missing_ok=True)
         return True
     except OSError:
         return False
