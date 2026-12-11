@@ -1,149 +1,216 @@
 # Manifest reference
 
-A `glovebox.yaml` is a closed `v1alpha1` object. Unknown fields are rejected. The authoritative machine schema is [`spec/glovebox.schema.json`](https://github.com/sgoley/glovebox/blob/main/spec/glovebox.schema.json); the Python model also validates constraints that depend on multiple fields.
+The `glovebox.yaml` file is a closed `v1alpha1` document. The normative JSON Schema is `spec/glovebox.schema.json`; the Python loader validates it and then validates the same values with Pydantic models. Unknown fields are rejected except where a field explicitly accepts arbitrary mappings. Field names use the YAML/schema aliases shown below.
 
-## Top-level fields
+## Root fields
 
-| Field | Type | Meaning |
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `specVersion` | string, `v1alpha1` | Yes | Manifest schema version. |
+| `name` | string | Yes | Identifier matching `^[a-z0-9][a-z0-9._-]{0,62}$`. |
+| `description` | string | No | Human-readable workload summary. |
+| `extends` | string array | No | Local base manifest paths, resolved in listed order. |
+| `runtime` | object | No | OCI base, opt-in features, mount paths, and optional agent slot. |
+| `time` | object | No | Frozen logical clock and ordered replay ticks. |
+| `data` | object | No | Schema source, seeding strategy, fixtures, and PII policy. |
+| `shims` | object | No | Orchestrator, storage, and HTTP replay shim configuration. |
+| `upstreamSnapshots` | object array | No | Bounded, redacted upstream context to collect before launch. |
+| `toolPolicy` | object | No | Harness and governed-tool boundary, output handling, and receipts. |
+| `agents` | object | No | Single-agent or Director/Worker configuration. |
+| `defaultProfile` | string | No | Profile selected when a command does not receive `--profile`. |
+| `profiles` | map of profile objects | Yes | At least one named execution profile. |
+| `verify` | gate array | No | Ordered verification gates. |
+
+Unless noted, nested objects are closed (`additionalProperties: false`). List fields accept strings or objects as described and are replaced as a whole when overridden through inheritance.
+
+## Runtime and clock
+
+| Field | Type | Constraint or default |
 | --- | --- | --- |
-| `specVersion` | string, required; currently `v1alpha1` | Manifest contract version. |
-| `name` | string, required | Lowercase project identifier matching `^[a-z0-9][a-z0-9._-]{0,62}$`. |
-| `description` | string | Human-readable purpose. |
-| `extends` | list of paths | Local manifest overlays, resolved relative to the declaring file. |
-| `runtime` | object | Image features, mounts, and agent file scope. |
-| `time` | object | Logical clock and ordered input ticks. |
-| `data` | object | Schema source, PII policy, and seed contract. |
-| `shims` | object | Orchestrator, storage, and HTTP replay seams. |
-| `upstreamSnapshots` | list | Bounded, redacted read-only upstream context. |
-| `toolPolicy` | object | Agent tools, harness-owned actions, and runtime defense settings. |
-| `agents` | object | Director/Worker roles, budgets, and projections. |
-| `defaultProfile` | string | Profile used when a command does not select one. |
-| `profiles` | map, required and non-empty | Named engine, isolation, auth, network, SPCS, and resource settings. |
-| `verify` | list | Declarative verification gates. |
-
-## Runtime and time
-
-### `runtime`
-
-| Field | Type | Default / notes |
-| --- | --- | --- |
-| `base` | string | Optional OCI image reference. |
-| `features` | list of strings | Optional feature layer names. |
-| `mounts` | object | `workspace`, `fixtures`, `state`, `artifacts`; defaults are the standard four absolute paths. |
-| `agentSlot` | object | Optional file-scope contract. |
-| `agentSlot.enabled` | boolean | Defaults to `false`. |
-| `agentSlot.readOnlyPaths` | list of strings | Defaults to `[]`. |
-| `agentSlot.writablePaths` | list of strings | Defaults to `[]`. |
-
-### `time`
-
-| Field | Type | Default / notes |
-| --- | --- | --- |
-| `asOf` | datetime | Optional frozen logical instant. |
-| `timezone` | string | Defaults to `UTC`. |
-| `ticks` | list of tick objects | Ordered logical replay inputs. |
-| `ticks[].id` | string, required | Name-pattern identifier. |
-| `ticks[].at` | datetime, required | Logical time for the tick. |
-| `ticks[].fixtures` | list of strings | Defaults to `[]`; fixture paths applied at the tick by a future replay runner. |
-| `ticks[].description` | string | Optional explanation. |
+| `runtime.base` | string | Optional OCI image reference. |
+| `runtime.features` | string array | Optional feature names such as `dbt-core`, `dbt-bigquery`, or `sqlfluff`. |
+| `runtime.mounts.workspace` | string | Default `/workspace`. |
+| `runtime.mounts.fixtures` | string | Default `/fixtures`. |
+| `runtime.mounts.state` | string | Default `/state`. |
+| `runtime.mounts.artifacts` | string | Default `/artifacts`. |
+| `runtime.agentSlot.enabled` | boolean | Default `false`. |
+| `runtime.agentSlot.readOnlyPaths` | string array | Paths visible read-only to an agent slot. |
+| `runtime.agentSlot.writablePaths` | string array | Paths writable by an agent slot. |
+| `time.asOf` | date-time string | Optional ISO-8601 initial timestamp. |
+| `time.timezone` | string | IANA timezone; default `UTC`. |
+| `time.ticks` | tick array | Ordered replay timestamps and optional incremental fixture names. |
+| `time.ticks[].id` | string | Required identifier matching the manifest name pattern. |
+| `time.ticks[].at` | date-time string | Required ISO-8601 tick timestamp. |
+| `time.ticks[].fixtures` | string array | Optional fixture drops for the tick. |
+| `time.ticks[].description` | string | Optional explanation of the tick. |
 
 ## Data, shims, and snapshots
 
-### `data`
-
-| Field | Type | Values / notes |
+| Field | Type | Allowed values or meaning |
 | --- | --- | --- |
-| `schemaSource` | string | `ddl`, `dbt-manifest`, `information-schema`, `iceberg-metadata`, or `custom`. |
-| `schemaPath` | string | Optional path to the schema input. |
-| `piiPolicy.default` | string | `pass`, `redact`, `salted_hash`, `format_preserving_fake`, or `drop`; defaults to `pass`. |
-| `piiPolicy.rules[]` | object | `match` selector, `action` (`pass`, `redact`, `salted_hash`, `format_preserving_fake`, `date_shift`, `drop`), and free-form `params`. |
-| `seeding.strategy` | string | `golden-slices`, `referential-sample`, `profiled-synthetic`, `empty`, or `custom`. |
-| `seeding.immutableSnapshot` | boolean | Defaults to `true`. |
-| `seeding.anchor` | object | Optional `table`, `filter`, and positive integer `limit`. |
-| `seeding.fixtures` | list of strings | Defaults to `[]`. |
+| `data.schemaSource` | string | `ddl`, `dbt-manifest`, `information-schema`, `iceberg-metadata`, or `custom`. |
+| `data.schemaPath` | string | Optional schema or metadata path. |
+| `data.piiPolicy.default` | string | `pass`, `redact`, `salted_hash`, `format_preserving_fake`, or `drop`; defaults to `pass`. |
+| `data.piiPolicy.rules[]` | object | Each rule requires `match` (string) and `action`; optional `params` is an arbitrary object. |
+| `data.piiPolicy.rules[].action` | string | `pass`, `redact`, `salted_hash`, `format_preserving_fake`, `date_shift`, or `drop`. |
+| `data.seeding.strategy` | string | `golden-slices`, `referential-sample`, `profiled-synthetic`, `empty`, or `custom`. |
+| `data.seeding.immutableSnapshot` | boolean | Defaults to `true`. |
+| `data.seeding.anchor.table` | string | Optional sampling anchor table. |
+| `data.seeding.anchor.filter` | string | Optional anchor filter expression. |
+| `data.seeding.anchor.limit` | integer | Optional positive row limit. |
+| `data.seeding.fixtures` | string array | Optional fixture paths or names. |
+| `shims.orchestrator.kind` | string | `none`, `airflow`, `dagster`, or `prefect`. |
+| `shims.orchestrator.config` | object | Arbitrary adapter-specific values. |
+| `shims.storage.kind` | string | `none`, `local-fs`, or `minio-ephemeral`. |
+| `shims.storage.buckets[]` | object | Requires `name` and `mode`; optional `seedPath`. |
+| `shims.storage.buckets[].mode` | string | `ro` or `rw`. |
+| `shims.httpReplay.mode` | string | `disabled`, `replay`, or `record`. |
+| `shims.httpReplay.cassetteDir` | string | Optional cassette directory. |
+| `upstreamSnapshots[].id` | string | Required unique-style identifier using the manifest name pattern. |
+| `upstreamSnapshots[].source` | string | `airflow-runs`, `dagster-runs`, `prefect-runs`, `dbt-artifacts`, `warehouse-metadata`, `catalog-lineage`, or `custom`. |
+| `upstreamSnapshots[].mountPath` | string | Required path, usually below `/fixtures/snapshots/`. |
+| `upstreamSnapshots[].readOnly` | boolean | Must be `true`; default `true`. |
+| `upstreamSnapshots[].artifacts` | string array | Optional selected artifact names. |
+| `upstreamSnapshots[].lookbackHours` | integer | Optional positive lookback. |
+| `upstreamSnapshots[].maxItems` | integer | Optional positive maximum record count. |
+| `upstreamSnapshots[].redactFields` | string array | Fields removed or masked by the trusted collector. |
+| `upstreamSnapshots[].config` | object | Arbitrary source-specific collector configuration. |
 
-### `shims`
+## Tool policy
 
-- `shims.orchestrator.kind`: `none`, `airflow`, `dagster`, or `prefect`; `config` is an arbitrary object.
-- `shims.storage.kind`: `none`, `local-fs`, or `minio-ephemeral`; `buckets` lists `name`, `mode` (`ro` or `rw`), and optional `seedPath`.
-- `shims.httpReplay.mode`: `disabled`, `replay`, or `record`; `cassetteDir` is optional.
-
-### `upstreamSnapshots[]`
-
-Each item has `id`, `source`, and `mountPath`. `source` is `airflow-runs`, `dagster-runs`, `prefect-runs`, `dbt-artifacts`, `warehouse-metadata`, `catalog-lineage`, or `custom`. `readOnly` is fixed to `true`. Optional fields are `artifacts`, positive `lookbackHours`, positive `maxItems`, `redactFields`, and free-form `config`.
-
-## Policy and agents
-
-### `toolPolicy`
-
-| Field | Type | Default / values |
+| Field | Type | Constraint or default |
 | --- | --- | --- |
-| `mode` | string | `governed-tools-only` (default), `bounded-sql`, or `unrestricted-dev`. |
-| `allowRawSql` | boolean | Defaults to `false`; must be false in `governed-tools-only` mode. |
-| `allowLiveUpstreamApis` | boolean | Defaults to `false`. |
-| `harnessOwnedActions` | list | `provision_carve_out`, `pull_upstream_snapshots`, `apply_guardrails`, `teardown_carve_out`, `sweep_orphans`. |
-| `allowedAgentTools` | list | `inspect_upstream_snapshot`, `run_transform`, `run_tests`, `diff_schema`, `diff_data`, `preview_sample`, `lint_sql`, `checkpoint_save`, `checkpoint_restore`, `bounded_readonly_query`. |
-| `maxPreviewRows` | integer | Defaults to `50`; at least 1. |
-| `untrustedBoundary` | boolean | Defaults to `true`. |
-| `spillMaxBytes` / `spillDir` | integer / path | Defaults to `32768` and `/artifacts/spill`; size at least 1024. |
-| `failLoopThreshold` / `antiPollThreshold` | integer | Defaults to `3` and `5`; each at least 2. |
-| `requireReceiptsForCompletion` | boolean | Defaults to `true`. |
-| `receiptsDir` / `auditLogPath` | paths | Defaults to `/artifacts/receipts` and `/artifacts/tool-audit.jsonl`. |
+| `toolPolicy.mode` | string | `governed-tools-only` (default), `bounded-sql`, or `unrestricted-dev`. |
+| `toolPolicy.allowRawSql` | boolean | Default `false`; must remain false in `governed-tools-only`. |
+| `toolPolicy.allowLiveUpstreamApis` | boolean | Default `false`. |
+| `toolPolicy.harnessOwnedActions` | string array | Any of `provision_carve_out`, `pull_upstream_snapshots`, `apply_guardrails`, `teardown_carve_out`, `sweep_orphans`. |
+| `toolPolicy.allowedAgentTools` | string array | Any of `inspect_upstream_snapshot`, `run_transform`, `run_tests`, `diff_schema`, `diff_data`, `preview_sample`, `lint_sql`, `checkpoint_save`, `checkpoint_restore`, `bounded_readonly_query`. |
+| `toolPolicy.maxPreviewRows` | integer | At least 1; default `50`. |
+| `toolPolicy.untrustedBoundary` | boolean | Enable code-owned random-nonce framing; default `true`. |
+| `toolPolicy.spillMaxBytes` | integer | At least 1024; default `32768`. |
+| `toolPolicy.spillDir` | string | Default `/artifacts/spill`. |
+| `toolPolicy.failLoopThreshold` | integer | At least 2; default `3`. |
+| `toolPolicy.antiPollThreshold` | integer | At least 2; default `5`. |
+| `toolPolicy.requireReceiptsForCompletion` | boolean | Default `true`. |
+| `toolPolicy.receiptsDir` | string | Default `/artifacts/receipts`. |
+| `toolPolicy.auditLogPath` | string | Default `/artifacts/tool-audit.jsonl`. |
 
-### `agents`
+## Agents and prompts
 
-- `topology`: `single-agent` or `dual-layer` (default `dual-layer`).
-- `director`: optional role with required `model`; optional `provider` (default `host-default`), `options`, `fallbackModels`, `operations`, `allowedTools`, `writablePaths`, `maxConcurrentWorkers` (default 3, minimum 1), `maxDelegationDepth` (default 1, range 0–2), and `prompt`.
-- `workers`: map of named workers. Each has required `model` and non-empty `operations`; optional `provider`, `options`, `fallbackModels`, `description`, `allowedTools`, `writablePaths`, and `prompt`.
-- Worker operations: `retrieve`, `read`, `write`, `verify`. Director operations: `plan`, `read`, `retrieve`, `write`, `verify`, `review`, `delegate`.
-- Agent `allowedTools` must be a subset of `toolPolicy.allowedAgentTools` when that policy list is set. A worker without `write` cannot declare `writablePaths` or the mutating tools `run_transform`, `checkpoint_save`, and `checkpoint_restore`.
-- `budgets`: `taskMaxTokens` (default 500000, minimum 1000), `taskMaxTurns` (60, minimum 1), `intentMaxTokens` (80000, minimum 500), `intentMaxTurns` (15, minimum 1), `wrapUpReserveTokens` (40000), `wrapUpReserveTurns` (5). Nonzero reserves must be below the corresponding task caps.
-- `projection`: `lineageDepth` (default 1, range 0–5), `maxFacts` (12, minimum 1), and `maxSnapshots` (8, minimum 1).
+| Field | Type | Constraint or default |
+| --- | --- | --- |
+| `agents.topology` | string | `single-agent` or `dual-layer`; default `dual-layer`. |
+| `agents.budgets.taskMaxTokens` | integer | At least 1,000; default `500000`. |
+| `agents.budgets.taskMaxTurns` | integer | At least 1; default `60`. |
+| `agents.budgets.intentMaxTokens` | integer | At least 500; default `80000`. |
+| `agents.budgets.intentMaxTurns` | integer | At least 1; default `15`. |
+| `agents.budgets.wrapUpReserveTokens` | integer | At least 0; default `40000`, and less than task token cap when nonzero. |
+| `agents.budgets.wrapUpReserveTurns` | integer | At least 0; default `5`, and less than task turn cap when nonzero. |
+| `agents.projection.lineageDepth` | integer | 0–5; default `1`. |
+| `agents.projection.maxFacts` | integer | At least 1; default `12`. |
+| `agents.projection.maxSnapshots` | integer | At least 1; default `8`. |
+| `agents.director.model` | string | Required when a Director object is present. |
+| `agents.director.provider` | string | Default `host-default`. |
+| `agents.director.fallbackModels` | string array | Ordered optional failover model names. |
+| `agents.director.options` | object | Arbitrary provider/model options. |
+| `agents.director.operations` | string array | `plan`, `read`, `retrieve`, `write`, `verify`, `review`, or `delegate`; defaults to `[plan, read, review, delegate]`. |
+| `agents.director.allowedTools` | string array | Must be a subset of `toolPolicy.allowedAgentTools` when that policy list is non-empty. |
+| `agents.director.writablePaths` | string array | Writable path scope. |
+| `agents.director.maxConcurrentWorkers` | integer | At least 1; default `3`. |
+| `agents.director.maxDelegationDepth` | integer | 0–2; default `1`. |
+| `agents.director.prompt` | prompt object | Optional prompt configuration described below. |
+| `agents.workers.<name>.model` | string | Required per worker. |
+| `agents.workers.<name>.provider` | string | Default `host-default`. |
+| `agents.workers.<name>.fallbackModels` | string array | Ordered optional fallback names. |
+| `agents.workers.<name>.options` | object | Arbitrary provider/model options. |
+| `agents.workers.<name>.description` | string | Optional worker purpose. |
+| `agents.workers.<name>.operations` | string array | Required, non-empty; values are `retrieve`, `read`, `write`, or `verify`. |
+| `agents.workers.<name>.allowedTools` | string array | Must be policy-allowed and compatible with the role. |
+| `agents.workers.<name>.writablePaths` | string array | Defaults to `[]`; a worker without `write` cannot declare writable paths. |
+| `agents.workers.<name>.prompt` | prompt object | Optional prompt configuration. |
+| `prompt.base` | string | Built-in URI (`builtin://director`, `builtin://worker`, `builtin://worker-retriever`, `builtin://worker-writer`, `builtin://worker-verifier`) or resolvable file/path. |
+| `prompt.mode` | string | `append` (default) or `replace`; replace requires `path` or `inline`. |
+| `prompt.path` | string | Optional custom text file, relative to the manifest. |
+| `prompt.inline` | string | Optional inline prompt content. |
+| `prompt.variables` | string map | Values substituted into `{{name}}` template variables. |
 
-### Prompt configuration
-
-`prompt` accepts `base`, `mode` (`append` or `replace`, default `append`), `path`, `inline`, and a string-to-string `variables` map. Replace mode needs `path` or `inline`. See [Agents & prompts](../agents-and-prompts.md).
+The Pydantic model prevents a read-only worker from receiving `run_transform`, `checkpoint_save`, or `checkpoint_restore`, and prevents an agent role from receiving tools outside the policy allowlist.
 
 ## Profiles
 
-Every entry under `profiles` requires `engine` and `mode`.
+Each named profile requires `engine` and `mode`. Profile objects are closed.
 
-| Field | Type | Values / notes |
+| Field | Type | Constraint or default |
 | --- | --- | --- |
-| `engine` | string | `duckdb`, `postgres`, `bigquery`, `snowflake`, `databricks`, `iceberg`, or `custom`. |
-| `mode` | string | `hermetic`, `clone`, or `hybrid`. DuckDB adapter requires `hermetic`; cloud planner adapters require `clone` or `hybrid`. |
-| `dialectShim` | string | Optional SQL dialect emulation name. |
-| `targetNamespace` | string | Required for the current cloud carve-out planner; may include `${RUN_ID}`. |
-| `readOnlyNamespaces` | list of strings | Upstream namespaces that must remain read-only. |
-| `ttlMinutes` | positive integer | Required by cloud carve-out adapters. |
-| `orphanSweep` | object | `enabled` (true), `namespacePrefix`, `maxAgeMinutes` (180, minimum 1). |
-| `network` | string | `none` (default), `proxy-only`, or `allowlist`. |
-| `allowlist` | list of strings | Explicit egress hosts for allowlist networking. |
-| `auth` | string | `none` (default), `host-broker`, `proxy-injected`, or `spcs-oauth`. |
-| `spcs` | object | Snowflake-only service configuration, detailed below. |
-| `limits` | object | Optional memory, thread, timeout, bytes-billed, and query caps. |
-| `engineOptions` | object | Backend-specific options; accepted as an open object. |
+| `profiles.<name>.engine` | string | `duckdb`, `postgres`, `bigquery`, `snowflake`, `databricks`, `iceberg`, or `custom`. The current adapter factory implements DuckDB, BigQuery, Snowflake, and Databricks only. |
+| `profiles.<name>.mode` | string | `hermetic`, `clone`, or `hybrid`. DuckDB requires `hermetic`; cloud carve-out planners require `clone` or `hybrid`. |
+| `profiles.<name>.dialectShim` | string | Optional local SQL dialect name such as `bigquery`, `snowflake`, or `postgres`. |
+| `profiles.<name>.targetNamespace` | string | Ephemeral target pattern, often `_sandbox_${RUN_ID}`. Cloud adapters require it; supported placeholders are `${RUN_ID}`, `${run_id}`, and `{run_id}`. |
+| `profiles.<name>.readOnlyNamespaces` | string array | Shared sources the run must not modify. |
+| `profiles.<name>.ttlMinutes` | integer | Positive; required by cloud carve-out planners. |
+| `profiles.<name>.orphanSweep.enabled` | boolean | Default `true`. |
+| `profiles.<name>.orphanSweep.namespacePrefix` | string | Optional namespace prefix for scheduled cleanup. |
+| `profiles.<name>.orphanSweep.maxAgeMinutes` | integer | Positive; default `180`. |
+| `profiles.<name>.network` | string | `none` (default), `proxy-only`, or `allowlist`. |
+| `profiles.<name>.allowlist` | string array | Optional allowed destinations. |
+| `profiles.<name>.auth` | string | `none` (default), `host-broker`, `proxy-injected`, or `spcs-oauth`. |
+| `profiles.<name>.spcs.topology` | string | `single-service` or `two-service`; default `two-service`. Snowflake profiles only. |
+| `profiles.<name>.spcs.executionMode` | string | `job-service` or `long-running`; default `job-service`. |
+| `profiles.<name>.spcs.computePool` | string | Default `GLOVEBOX_POOL`. |
+| `profiles.<name>.spcs.imageRepository` | string | Optional image repository. |
+| `profiles.<name>.spcs.warehouse` | string | Optional Snowflake warehouse. |
+| `profiles.<name>.spcs.fixturesStage` | string | Default `@GLOVEBOX_FIXTURES`. |
+| `profiles.<name>.spcs.artifactsStage` | string | Default `@GLOVEBOX_ARTIFACTS`. |
+| `profiles.<name>.spcs.workspaceStage` | string | Default `@GLOVEBOX_WORKSPACES`. |
+| `profiles.<name>.spcs.serviceRole` | string | Default `GLOVEBOX_SERVICE_ROLE`. |
+| `profiles.<name>.spcs.sandboxRole` | string | Default `GLOVEBOX_SANDBOX_ROLE`. |
+| `profiles.<name>.spcs.externalAccessIntegrations` | string array | Default `[]`; if non-empty, network cannot be `none`. |
+| `profiles.<name>.spcs.useCortexInference` | boolean | Default `true`. |
+| `profiles.<name>.limits.memoryMb` | integer | At least 64. |
+| `profiles.<name>.limits.threads` | integer | At least 1. |
+| `profiles.<name>.limits.timeoutSeconds` | integer | At least 1. |
+| `profiles.<name>.limits.maxBytesBilled` | integer | At least 1. |
+| `profiles.<name>.limits.maxTotalBytesBilled` | integer | At least 1 and cannot be less than `maxBytesBilled`. |
+| `profiles.<name>.limits.maxQueries` | integer | At least 1. |
+| `profiles.<name>.engineOptions` | object | Arbitrary backend-specific configuration. |
 
-`limits` fields are `memoryMb` (minimum 64), `threads`, `timeoutSeconds`, `maxBytesBilled`, `maxTotalBytesBilled`, and `maxQueries` (each positive if set). When both BigQuery byte caps are set, `maxBytesBilled` must not exceed `maxTotalBytesBilled`.
-
-`spcs` fields are `topology` (`single-service` or `two-service`, default `two-service`), `executionMode` (`job-service` or `long-running`, default `job-service`), `computePool` (`GLOVEBOX_POOL`), optional `imageRepository`, optional `warehouse`, `fixturesStage`, `artifactsStage`, `workspaceStage`, `serviceRole`, `sandboxRole`, `externalAccessIntegrations`, and `useCortexInference` (default `true`). SPCS is valid only with a Snowflake engine; configured EAIs require network mode `allowlist` or `proxy-only`, not `none`.
+SPCS settings are rejected on non-Snowflake profiles, and `auth: spcs-oauth` is valid only for Snowflake. The schema permits several engines beyond the currently executable adapters; use `glovebox plan` to inspect a supported adapter's intended plan and do not assume a manifest field provisions resources.
 
 ## Verification gates
 
-Each `verify[]` item requires `type` and may specify `name`, `command`, `against`, `failOnSchemaBreak`, `maxBytesDeltaPct`, and open `config`. Types: `sqlfluff`, `dbt-test`, `pytest`, `idempotency`, `data-diff`, `schema-contract`, `cost-gate`, and `command`.
+`verify` is an ordered list; each item requires `type` and may include the following:
 
-## Inheritance semantics
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | Optional gate label. |
+| `type` | string | `sqlfluff`, `dbt-test`, `pytest`, `idempotency`, `data-diff`, `schema-contract`, `cost-gate`, or `command`. |
+| `command` | string | Optional command used by command-style verifier. |
+| `against` | string | Optional comparison target. |
+| `failOnSchemaBreak` | boolean | Optional schema-break policy. |
+| `maxBytesDeltaPct` | number | Optional non-negative cost-delta threshold. |
+| `config` | object | Arbitrary gate-specific options. |
+
+The current CLI's `verify` command is a placeholder. Gate definitions are accepted as configuration, but execution and receipt production require a host verifier integration.
+
+## `extends` inheritance
+
+Relative entries resolve from the file that declares them. Files are loaded recursively in order; each base is deep-merged into the accumulated result, then the declaring manifest overrides that result. Nested mappings merge recursively. Scalars and arrays replace the prior value in full, so an overlay's `profiles`, `features`, `ticks`, or tool list replaces the corresponding list/map value only according to normal mapping merge rules: a named profile merges as an object, but an array replaces as a whole. Circular local chains are rejected.
+
+The loader supports local paths and `file:` URIs only. Remote URLs are rejected. `extends` is removed during resolution and does not remain as a provenance chain on the final model. A minimal layered example:
 
 ```yaml
 specVersion: v1alpha1
-name: orders-work
+name: orders-ci
 extends:
-  - ./glovebox.core.yaml
-  - ./glovebox.organization-policy.yaml
+  - ./glovebox-base.yaml
+  - ./organization-policy.yaml
+defaultProfile: local
 profiles:
   local:
     engine: duckdb
     mode: hermetic
+    network: none
+    auth: none
 ```
 
-Files resolve from the manifest that declares each path. Cycles are rejected. The loader applies overlays left-to-right: mappings merge recursively, while lists and all non-mapping values replace the previous value. The final merged object is validated once against the closed JSON Schema and then the typed Pydantic model.
+Validate the effective result with `glovebox validate PATH`; errors include the invalid field path.

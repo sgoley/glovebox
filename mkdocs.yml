@@ -6,16 +6,16 @@ repo_name: sgoley/glovebox
 
 theme:
   name: material
+  logo: assets/banner.svg
+  favicon: assets/banner.svg
   palette:
-    - media: "(prefers-color-scheme: dark)"
-      scheme: slate
+    - scheme: slate
       primary: cyan
       accent: blue
       toggle:
         icon: material/weather-sunny
         name: Switch to light mode
-    - media: "(prefers-color-scheme: light)"
-      scheme: default
+    - scheme: default
       primary: cyan
       accent: blue
       toggle:

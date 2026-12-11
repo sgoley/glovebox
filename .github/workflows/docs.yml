@@ -2,7 +2,8 @@ name: Documentation
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
     paths:
       - "docs/**"
       - "mkdocs.yml"
@@ -26,11 +27,17 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-      - name: Install uv
+      - name: Set up uv
         uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Set up Python
+        run: uv python install 3.12
       - name: Install documentation dependencies
         run: uv sync --group docs
       - name: Build documentation
+        env:
+          NO_MKDOCS_2_WARNING: "1"
         run: uv run mkdocs build --strict
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'
@@ -39,7 +46,7 @@ jobs:
           path: site
 
   deploy:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-latest
     environment:

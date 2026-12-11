@@ -1,101 +1,91 @@
-# Python API reference
+# Python API and protocols
 
-The package re-exports the main contracts from `glovebox`. Import the interfaces from the package root unless noted. These APIs describe reusable contracts; cloud engine operations and complete agent orchestration are not all bound to live services.
+Glovebox targets Python 3.12+. The package root, `glovebox`, re-exports the stable scaffold types listed below. The modules under `glovebox.protocols` define interfaces for a host executor; an abstract protocol or adapter plan does not mean a concrete cloud runtime is bundled.
 
-## Manifests and adapters
+## Package entry points
 
 ```python
 from pathlib import Path
 
-from glovebox import get_engine_adapter, load_manifest
+from glovebox import get_engine_adapter, load_manifest, resolve_role_prompt
 
-manifest = load_manifest(Path("examples/minimal-duckdb/glovebox.yaml"))
-profile = manifest.profiles[manifest.default_profile or "local"]
-adapter = get_engine_adapter(profile, state_dir=Path(".glovebox/state"))
-state = adapter.provision()
-adapter.checkpoint("before-change")
-adapter.reset()
-adapter.teardown()
+manifest = load_manifest(Path("glovebox.yaml"))
+profile = manifest.profiles[manifest.default_profile or next(iter(manifest.profiles))]
+adapter = get_engine_adapter(profile, Path(".glovebox/state"))
+prompt = resolve_role_prompt(manifest, "director", manifest_dir=Path.cwd())
 ```
 
-- `load_manifest(path: str | Path) -> GloveboxManifest` resolves local `extends`, validates the merged mapping against `spec/glovebox.schema.json`, then validates the typed model. It raises `ValueError` for invalid manifests and `OSError` for file failures.
-- `validate_manifest_dict(data: dict[str, Any]) -> list[str]` returns stable JSON Schema error strings without resolving inheritance.
-- `get_engine_adapter(profile: Profile, state_dir: Path | None = None, run_id: str | None = None) -> EngineAdapter` returns the local DuckDB adapter or a cloud dry-run adapter for BigQuery, Snowflake, or Databricks. DuckDB requires `mode: hermetic`; cloud adapters require a namespace and TTL. Their live lifecycle methods raise `AdapterNotBoundError` until a host executor is bound.
-- `EngineAdapter` is an abstract contract with `provision() -> EngineState`, `checkpoint(name) -> CheckpointRef`, `restore(name) -> EngineState`, `reset() -> EngineState`, `teardown() -> None`, `sweep_orphans(prefix, max_age_minutes) -> list[str]`, `execute_readonly(sql) -> list[dict[str, Any]]`, and `status() -> EngineState`.
+Root-level functions:
 
-## Governed tools and untrusted output
+| Name | Contract |
+| --- | --- |
+| `load_manifest(path)` | Resolve local `extends` files, validate the JSON Schema, then return a `GloveboxManifest`; raises `ValueError` for validation problems and filesystem errors for unreadable paths. |
+| `validate_manifest_dict(data)` | Return stable human-readable JSON Schema validation errors for a dictionary. It validates schema constraints; `load_manifest` also applies typed Pydantic validation. |
+| `get_engine_adapter(profile, state_dir=None, run_id=None)` | Return a DuckDB adapter or dry-run cloud adapter for DuckDB, BigQuery, Snowflake, or Databricks. DuckDB defaults to `.glovebox/state`; cloud adapters require a valid run namespace and TTL. Unsupported engine names raise `KeyError`. |
+| `resolve_role_prompt(manifest, role, manifest_dir=None, profile_name=None, extra_vars=None)` | Resolve built-in/file/inline prompt content and interpolate role variables. `extra_vars` override prompt variables. |
+| `render_spcs_bundle(manifest, profile_name, image_ref=None)` | Return `SpcsRenderBundle(topology, specs, deploy_sql)` for a Snowflake profile; this renders files/SQL but applies no resources. |
 
-`ToolInvocation` is an immutable value with `name`, `arguments` (default `{}`), and optional `sql`. `ToolResult` carries `name`, `success`, `output`, `error`, and `metadata`. A `GovernedTool` implements `invoke(invocation) -> ToolResult`.
+## Exported model and runtime types
 
-`ToolRegistry(policy=None, audit_log_path=None, fail_loop_guard=None, output_spiller=None, data_envelope=None)` provides `register(tool)`, `invoke(invocation)`, and `frame_untrusted_output(payload)`. It rejects calls outside the policy allowlist and SQL-bearing calls when raw SQL is disabled. String output can be spilled and/or wrapped; audit records append to the configured JSONL path. Exceptions and policy violations are surfaced as described by the implementation; the registry is not a credential broker.
+The package root exports these configuration models: `GloveboxManifest`, `Profile` is available from `glovebox.manifest`, and `RuntimeConfig`, `TimeConfig`, and other internal field models also live in that module. Root exports include `AgentsConfig`, `AgentBudgetsConfig`, `DirectorAgentConfig`, `WorkerAgentConfig`, `PromptConfig`, `ProjectionConfig`, `ToolPolicy`, `UpstreamSnapshot`, `OrphanSweepPolicy`, and `SpcsConfig`. They are Pydantic models that reject undeclared fields and accept YAML aliases such as `specVersion`, `allowedTools`, and `maxBytesBilled`.
+
+Runtime symbols exported from the package root:
+
+- **Adapters:** `DuckDBEngineAdapter`, `BigQueryEngineAdapter`, `SnowflakeEngineAdapter`, `DatabricksEngineAdapter`, `AdapterNotBoundError`, `PRIMARY_ENGINE_ADAPTERS`, `get_engine_adapter`.
+- **Governed tools and policy:** `GovernedTool`, `ToolInvocation`, `ToolResult`, `ToolRegistry`, `ToolPolicyViolationError`.
+- **Agent interfaces:** `AgentOrchestrator`, `RolePromptResolver`, `DelegationRequest`, `DelegationResult`.
+- **Prompt support:** `BUILTIN_PROMPTS`, `resolve_role_prompt`.
+- **Boundary and output handling:** `DataEnvelope`, `OutputSpiller`.
+- **Evidence:** `ExecutionReceipt`, `ChangeBundle`, `GateVerdict`, `ReceiptGate`.
+- **Graphs:** `AssetNode`, `AssetGraph`, `IntentNode`, `FactNode`, `IntentGraph`, `CoverageLedger`, `WorkerIntentProjection`, `build_worker_projection`.
+- **Circuit breakers and budgets:** `FailLoopGuard`, `FailLoopError`, `AntiPollGuard`, `AntiPollError`, `BudgetTracker`, `BudgetExceededError`.
+- **SPCS:** `SpcsConfig`, `SpcsRenderBundle`, `render_spcs_bundle`.
+- **Package metadata:** `__version__`.
+
+The complete root `__all__` is implemented in `src/glovebox/__init__.py`; supporting field models such as `Profile`, `TimeConfig`, `VerificationGate`, and `Limits` can be imported from `glovebox.manifest`.
+
+## Engine adapter contract
+
+`glovebox.protocols.EngineAdapter` is an abstract base class. Implementations provide:
 
 ```python
-from glovebox import DataEnvelope, OutputSpiller, ToolPolicy, ToolRegistry
-
-policy = ToolPolicy(allowedAgentTools=["inspect_upstream_snapshot"])
-registry = ToolRegistry(
-    policy,
-    output_spiller=OutputSpiller(Path("/artifacts/spill"), max_bytes=32_768),
-    data_envelope=DataEnvelope(),
-)
+provision() -> EngineState
+checkpoint(name: str) -> CheckpointRef
+restore(name: str) -> EngineState
+reset() -> EngineState
+teardown() -> None
+sweep_orphans(prefix: str, max_age_minutes: int) -> list[str]
+execute_readonly(sql: str) -> list[dict[str, Any]]
+status() -> EngineState
 ```
 
-- `DataEnvelope(nonce: str | None = None)` generates a random 16-byte hex nonce when omitted. `neutralize(text)` replaces marker-stem occurrences; `wrap(text)` returns the start marker, payload, and matching end marker. The instance is also callable as `wrap`.
-- `OutputSpiller(spill_dir: Path, max_bytes: int = 32768).spill(payload: str) -> SpillResult | None` returns `None` for a small output or writes a digest-named `.txt` file and returns digest, first 512 encoded bytes as a preview, path, and byte count.
+`EngineState` records `engine`, `mode`, `ready`, `location`, and metadata. `CheckpointRef` records `name`, `path`, and creation time. The local DuckDB implementation applies memory/thread settings, creates a read-only baseline file, copies it to the active database, and stores checkpoints as database-file copies. Cloud adapters share profile/namespace validation and deterministic `plan_provision`, `plan_teardown`, and `plan_orphan_sweep` methods; live lifecycle calls raise `AdapterNotBoundError`.
 
-## Budgets and circuit breakers
+## Protocol contracts
 
-- `FailLoopGuard(threshold=3).failure(tool_name, arguments, error)` counts repeated normalized failures and raises `FailLoopError` at threshold; `success()` clears the streak. `record_failure` and `record_success` are aliases.
-- `AntiPollGuard(threshold=5).record(result)` raises `AntiPollError` after an unchanged result repeats to the threshold. `record_poll` is an alias.
-- `BudgetTracker(policy: AgentBudgetsConfig)` exposes `record_usage(tokens, turns, intent_id=None)`, `in_wrap_up_reserve()`, `can_dispatch_worker(estimated_tokens=None, estimated_turns=None)`, and `check_intent_budget(intent_id)`. It raises `BudgetExceededError` on exceeded task or intent limits.
+Import ABCs and protocol types from `glovebox.protocols`:
 
-## Asset, intent, and coverage graphs
+| Contract | Key methods/data |
+| --- | --- |
+| `ClockController` | `current_time()`, `freeze(at)`, `advance_to_tick(tick_id, at)`, `env_vars()`, `sql_overrides()`. |
+| `DataSeeder` / `Sanitizer` | `seed(engine) -> SeedReport`; `transform(value, action, params)`. `PiiTransform` enumerates the six supported transforms. |
+| `UpstreamSnapshotCollector` | `collect(config)`, `redact(payload, fields)`, `write_readonly_cache(artifacts, destination)`. `SnapshotArtifact` includes source, path, collection time, and metadata. |
+| `PolicyEnforcer` / `CostGuard` / `SecretBroker` | Authorize and audit queries, check cost, or resolve a credential reference outside the sandbox. |
+| `GovernedTool` / `ToolRegistry` | Register tools and enforce the manifest allowlist and raw-SQL policy before dispatch; write JSONL audit records and apply output framing/spilling. |
+| `Verifier` | `verify(gate, engine) -> VerificationResult`; statuses are passed, failed, skipped, or error. |
+| `AgentOrchestrator` | Resolve a role prompt and dispatch a `DelegationRequest` to return a structured `DelegationResult`. |
+| `OrchestratorShim`, `StorageShim`, `HttpReplayShim` | `prepare(state_dir)`, `env_vars()`, and `teardown()` lifecycle contracts for dependency shims. |
 
-```python
-from glovebox import AssetGraph, CoverageLedger, IntentGraph, build_worker_projection
+These interfaces do not include production implementations for cloud credential brokering, snapshot collection, seeding, verification, or model execution. They are extension points for the trusted host application.
 
-assets = AssetGraph()
-assets.add_asset("orders")
-assets.add_asset("daily_revenue")
-assets.add_edge("orders", "daily_revenue")
+## Evidence and reusable primitives
 
-intents = IntentGraph()
-intents.record_goal("g1", "Update the orders pipeline")
-intents.record_intent("i1", goal_id="g1")
-fact = intents.record_fact("f1", "i1", "tests passed", asset_id="daily_revenue")
-intents.anchor_receipt(fact.fact_id, "receipt-1", status="passed")
-coverage = CoverageLedger(assets, intents).compute(["orders"])
-```
+`ExecutionReceipt` stores a receipt ID, invocation ID, tool/gate names, status, target assets, summary, artifact paths, metrics, UTC timestamp, and a SHA-256 fingerprint. `write()` and `load()` serialize JSON, `valid_fingerprint()` checks integrity, and `ReceiptGate.prove_completion(required_gates, receipts)` reports missing, failed, or tampered evidence. The hash detects record changes; it is not a digital signature.
 
-- `AssetGraph.add_asset(asset: AssetNode | str, kind="asset", namespace="", metadata=None)` registers a node; `add_edge(upstream_id, downstream_id)` records lineage. `upstream(asset_id, depth=1)` and `downstream(asset_id, depth=1)` return sorted reachable `AssetNode` values up to the requested hop count.
-- `IntentGraph` has `record_goal(goal_id, content=None)`, `record_intent(intent_id, goal_id=None, metadata=None)`, `record_fact(fact_id, intent_id, content, asset_id=None)`, and `anchor_receipt(fact_id, receipt_id, status="passed")`.
-- `CoverageLedger(asset_graph, intent_graph).compute(modified_asset_ids)` returns sets for `impacted_assets`, `covered_assets`, and `uncovered_assets`; downstream assets are included in the impact set.
-- `build_worker_projection(asset_graph, intent_graph, intent_id, target_assets, config, snapshots=None) -> WorkerIntentProjection` bounds lineage using `config.lineage_depth`, and facts/snapshots using their configured maximums. The result includes omitted counts.
+`DataEnvelope.wrap(text)` neutralizes embedded marker text and adds per-message random nonce delimiters. `OutputSpiller.spill(text)` returns `None` below its byte threshold or writes the payload and returns digest/path/preview metadata when it exceeds the configured size.
 
-## Receipts
+`AssetGraph` stores asset lineage. `IntentGraph` stores goals, intents, facts, and receipt anchors. `CoverageLedger.compute(modified_asset_ids)` reports impacted, covered, and uncovered assets. `build_worker_projection(...)` constructs a bounded lineage/fact/snapshot projection. `BudgetTracker`, `FailLoopGuard`, and `AntiPollGuard` expose accounting and repeated-failure/status guards for an orchestrator to apply.
 
-```python
-from glovebox import ExecutionReceipt, ReceiptGate
+## Current implementation boundary
 
-receipt = ExecutionReceipt(
-    receipt_id="r-tests",
-    invocation_id="run-42",
-    tool_name="run_tests",
-    gate_type="pytest",
-    status="passed",
-    target_assets=["daily_revenue"],
-)
-receipt.write(Path("/artifacts/receipts"))
-verdict = ReceiptGate.prove_completion(["pytest"], [receipt])
-```
-
-`ExecutionReceipt` fields are `receipt_id`, `invocation_id`, `tool_name`, `gate_type`, `status` (`passed`, `failed`, `skipped`), `target_assets`, `summary`, `artifact_paths`, `metrics`, `timestamp_utc`, and `sha256_fingerprint`. It computes a fingerprint by default, supports `valid_fingerprint()`, `write(receipts_dir)`, and `ExecutionReceipt.load(path)`. `ReceiptGate.prove_completion(required_gates, receipts)` returns `GateVerdict(passed, missing_gates, failed_gates, tampered_receipts)`. Fingerprints detect accidental mutation; they are not signatures.
-
-## SPCS bundle and prompt resolution
-
-- `render_spcs_bundle(manifest: GloveboxManifest, profile_name: str, image_ref: str | None = None) -> SpcsRenderBundle` requires a Snowflake profile. The bundle contains `topology`, a `specs` mapping, and `deploy_sql`; specs differ for `single-service` and `two-service`.
-- `resolve_role_prompt(manifest, role, manifest_dir=None, profile_name=None, extra_vars=None) -> str` accepts `director` or `worker:<name>`. It resolves built-in/file content and interpolates runtime variables, prompt variables, then `extra_vars` (last wins). See [prompt configuration](../agents-and-prompts.md).
-
-## Protocol modules
-
-Additional extension contracts are available from `glovebox.protocols`: `EngineAdapter`, `ToolInvocation`, `ToolResult`, `GovernedTool`, `ToolRegistry`, `UpstreamSnapshotCollector`, `SnapshotArtifact`, `AgentOrchestrator`, `DelegationRequest`, `DelegationResult`, `Verifier`, `DataSeeder`, `ClockController`, and guardrail protocols. Several have no production provider implementation in this scaffold; implement them in the trusted host integration rather than assuming a live backend is included.
+DuckDB is the concrete local adapter. BigQuery, Snowflake, and Databricks adapters are plan-only; their live methods require a host-bound executor. The manifest schema accepts `postgres`, `iceberg`, and `custom` profile engines too, but `get_engine_adapter` does not implement them. `seed` and `verify` CLI handlers are placeholders. The protocols are integration seams, not turnkey service implementations.
