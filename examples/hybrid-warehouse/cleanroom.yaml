@@ -1,0 +1,287 @@
+specVersion: v1alpha1
+name: hybrid-warehouse
+description: Generic orders analytics sandbox with hermetic replay and a guarded hybrid warehouse profile.
+
+runtime:
+  base: ghcr.io/example/clean-room:dbt-bigquery
+  features:
+    - dbt-core
+    - dbt-bigquery
+    - sqlfluff
+    - orchestrator-shim/airflow
+  mounts:
+    workspace: /workspace
+    fixtures: /fixtures
+    state: /state
+    artifacts: /artifacts
+  agentSlot:
+    enabled: true
+    readOnlyPaths:
+      - /fixtures
+    writablePaths:
+      - /workspace
+      - /state
+      - /artifacts
+
+time:
+  asOf: "2024-03-31T00:00:00Z"
+  timezone: UTC
+  ticks:
+    - id: initial-load
+      at: "2024-03-31T00:00:00Z"
+      fixtures:
+        - /fixtures/ticks/initial-load/orders.csv
+        - /fixtures/ticks/initial-load/events.jsonl
+      description: Baseline orders and events at the frozen logical clock.
+    - id: late-arriving-events
+      at: "2024-04-01T00:00:00Z"
+      fixtures:
+        - /fixtures/ticks/late-arriving-events/events.jsonl
+      description: Replays late-arriving events to test incremental correctness.
+    - id: backfill-correction
+      at: "2024-04-02T00:00:00Z"
+      fixtures:
+        - /fixtures/ticks/backfill-correction/orders.csv
+      description: Applies an orders correction to verify idempotent backfills.
+
+data:
+  schemaSource: dbt-manifest
+  schemaPath: /workspace/target/manifest.json
+  piiPolicy:
+    default: pass
+    rules:
+      - match: customers.email
+        action: format_preserving_fake
+      - match: customers.phone
+        action: redact
+      - match: customers.customer_id
+        action: salted_hash
+        params:
+          saltEnv: CLEANROOM_PII_SALT
+      - match: events.ip_address
+        action: drop
+  seeding:
+    strategy: referential-sample
+    immutableSnapshot: true
+    anchor:
+      table: orders
+      filter: "order_date >= DATE '2024-03-01' AND order_date < DATE '2024-04-01'"
+      limit: 5000
+    fixtures:
+      - /fixtures/orders.csv
+      - /fixtures/order_items.csv
+      - /fixtures/events.jsonl
+
+shims:
+  orchestrator:
+    kind: airflow
+    config:
+      connectionsPath: /fixtures/airflow/connections.yaml
+      variablesPath: /fixtures/airflow/variables.yaml
+  storage:
+    kind: local-fs
+    buckets:
+      - name: raw-events
+        mode: ro
+        seedPath: /fixtures/buckets/raw-events
+      - name: pipeline-tmp
+        mode: rw
+  httpReplay:
+    mode: replay
+    cassetteDir: /fixtures/http-cassettes
+
+upstreamSnapshots:
+  - id: airflow-recent-runs
+    source: airflow-runs
+    mountPath: /fixtures/snapshots/airflow-runs.json
+    readOnly: true
+    lookbackHours: 48
+    maxItems: 100
+    redactFields:
+      - conf.api_key
+      - conf.token
+  - id: dbt-last-job
+    source: dbt-artifacts
+    mountPath: /fixtures/snapshots/dbt
+    readOnly: true
+    artifacts:
+      - manifest.json
+      - run_results.json
+      - catalog.json
+
+toolPolicy:
+  mode: governed-tools-only
+  allowRawSql: false
+  allowLiveUpstreamApis: false
+  harnessOwnedActions:
+    - provision_carve_out
+    - pull_upstream_snapshots
+    - apply_guardrails
+    - teardown_carve_out
+    - sweep_orphans
+  allowedAgentTools:
+    - inspect_upstream_snapshot
+    - run_transform
+    - run_tests
+    - diff_schema
+    - diff_data
+    - preview_sample
+    - lint_sql
+    - checkpoint_save
+    - checkpoint_restore
+
+agents:
+  topology: dual-layer
+  director:
+    model: frontier-director
+    provider: host-default
+    operations:
+      - plan
+      - read
+      - review
+      - delegate
+    allowedTools:
+      - inspect_upstream_snapshot
+      - run_tests
+      - diff_schema
+      - diff_data
+      - preview_sample
+      - lint_sql
+      - checkpoint_save
+      - checkpoint_restore
+    writablePaths: []
+    maxConcurrentWorkers: 3
+    maxDelegationDepth: 1
+    prompt:
+      base: builtin://director
+      mode: append
+      inline: |
+        Prefer the local hermetic profile for fast iteration. Escalate to the warehouse-sandbox profile only when dialect, optimizer, cost, or hybrid-state fidelity is required. Treat the scan-cost gate as a hard acceptance gate.
+      variables:
+        sandbox_name: hybrid-warehouse
+        profile_name: warehouse-sandbox
+        as_of: "2024-03-31T00:00:00Z"
+        worker_roster: "retriever: retrieve/read; writer: read/write; verifier: read/verify"
+  workers:
+    retriever:
+      model: fast-worker
+      provider: host-default
+      description: Read-only retrieval specialist for upstream snapshots, schemas, lineage, and bounded samples.
+      operations:
+        - retrieve
+        - read
+      allowedTools:
+        - inspect_upstream_snapshot
+        - preview_sample
+      writablePaths: []
+      prompt:
+        base: builtin://worker-retriever
+        mode: append
+        inline: |
+          Prioritize recent run state, schema and lineage facts, and the smallest bounded samples needed to establish blast radius. Return only cited facts, explicit inferences, and evidence gaps.
+    writer:
+      model: code-worker
+      provider: host-default
+      description: Scoped implementation worker for deterministic transformation and pipeline changes in the workspace.
+      operations:
+        - read
+        - write
+      allowedTools:
+        - lint_sql
+        - run_transform
+        - run_tests
+        - preview_sample
+      writablePaths:
+        - /workspace
+      prompt:
+        base: builtin://worker-writer
+        mode: append
+        inline: |
+          Implement only assigned files under /workspace. Preserve deterministic logical-clock behavior and idempotent reruns, then run the narrowest lint, transform, and test evidence available before handback.
+    verifier:
+      model: fast-worker
+      provider: host-default
+      description: Independent read-only quality gate for tests, schema contracts, data diffs, idempotency, and cost evidence.
+      operations:
+        - read
+        - verify
+      allowedTools:
+        - run_tests
+        - diff_schema
+        - diff_data
+        - preview_sample
+      writablePaths: []
+      prompt:
+        base: builtin://worker-verifier
+        mode: append
+        inline: |
+          Independently verify the Director's claimed acceptance criteria. Report exact pass/fail evidence, schema or data regressions, missing idempotency or cost evidence, and never convert inconclusive evidence into a pass.
+
+defaultProfile: local
+profiles:
+  local:
+    engine: duckdb
+    mode: hermetic
+    dialectShim: bigquery
+    targetNamespace: main
+    network: none
+    auth: none
+    limits:
+      memoryMb: 2048
+      threads: 4
+      timeoutSeconds: 600
+    engineOptions:
+      initializationSql: /etc/cleanroom/duckdb_init.sql
+      databasePath: /state/hybrid-local.duckdb
+  warehouse-sandbox:
+    engine: bigquery
+    mode: hybrid
+    targetNamespace: "_sandbox_${RUN_ID}"
+    readOnlyNamespaces:
+      - analytics_staging
+      - reference_data
+    ttlMinutes: 240
+    orphanSweep:
+      enabled: true
+      namespacePrefix: "_sandbox_"
+      maxAgeMinutes: 240
+    network: proxy-only
+    allowlist:
+      - bigquery.googleapis.com
+    auth: host-broker
+    limits:
+      memoryMb: 4096
+      threads: 4
+      timeoutSeconds: 1800
+      maxBytesBilled: 10737418240
+      maxTotalBytesBilled: 53687091200
+      maxQueries: 250
+
+verify:
+  - name: sql-style
+    type: sqlfluff
+    config:
+      dialect: bigquery
+      paths:
+        - /workspace/models
+  - name: warehouse-tests
+    type: dbt-test
+    against: warehouse-sandbox
+    config:
+      select:
+        - orders
+        - events
+  - name: rerun-is-idempotent
+    type: idempotency
+    against: warehouse-sandbox
+  - name: orders-data-diff
+    type: data-diff
+    against: warehouse-sandbox
+    config:
+      baseline: /artifacts/baselines/orders.parquet
+      table: orders_daily
+      primaryKey: order_id
+  - name: scan-cost-gate
+    type: cost-gate
+    against: warehouse-sandbox
+    maxBytesDeltaPct: 10

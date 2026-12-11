@@ -1,0 +1,55 @@
+specVersion: v1alpha1
+name: minimal-duckdb
+description: Minimal hermetic DuckDB sandbox seeded with deterministic golden slices.
+
+data:
+  schemaSource: ddl
+  schemaPath: /fixtures/schema.sql
+  seeding:
+    strategy: golden-slices
+    immutableSnapshot: true
+    fixtures:
+      - /fixtures/orders.csv
+      - /fixtures/events.jsonl
+
+toolPolicy:
+  mode: governed-tools-only
+  allowRawSql: false
+  allowLiveUpstreamApis: false
+  harnessOwnedActions:
+    - provision_carve_out
+    - pull_upstream_snapshots
+    - apply_guardrails
+    - teardown_carve_out
+    - sweep_orphans
+  allowedAgentTools:
+    - run_transform
+    - run_tests
+    - diff_schema
+    - diff_data
+    - preview_sample
+    - lint_sql
+    - checkpoint_save
+    - checkpoint_restore
+
+defaultProfile: local
+profiles:
+  local:
+    engine: duckdb
+    mode: hermetic
+    targetNamespace: main
+    network: none
+    auth: none
+    limits:
+      memoryMb: 1024
+      threads: 2
+      timeoutSeconds: 300
+    engineOptions:
+      initializationSql: /etc/cleanroom/duckdb_init.sql
+      databasePath: /state/minimal.duckdb
+
+verify:
+  - name: schema-contract
+    type: schema-contract
+    against: local
+    failOnSchemaBreak: true

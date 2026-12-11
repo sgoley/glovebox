@@ -1,0 +1,13 @@
+.git
+.github
+.venv
+.pytest_cache
+.ruff_cache
+.cleanroom
+__pycache__
+*.pyc
+*.duckdb
+*.duckdb.wal
+.DS_Store
+examples
+tests

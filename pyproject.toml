@@ -1,0 +1,59 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cleanroom"
+version = "0.1.0a1"
+description = "Open, composable sandbox definitions for data engineering workloads."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+authors = [{ name = "Clean Room contributors" }]
+dependencies = [
+  "pydantic>=2.7",
+  "pyyaml>=6.0",
+  "jsonschema>=4.22",
+  "duckdb>=1.2",
+  "sqlglot>=25.0",
+]
+
+[project.optional-dependencies]
+# Adapter/scaffold extras stay empty so the core image remains slim; host-side
+# integrations can depend on them as stable feature names without adding core deps.
+dbt = []
+airflow = []
+dagster = []
+prefect = []
+bigquery = []
+snowflake = []
+databricks = []
+postgres = []
+
+[project.scripts]
+cleanroom = "cleanroom.cli:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.0",
+  "ruff>=0.6",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cleanroom"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"prompts" = "cleanroom/prompt_templates"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "spec", "prompts"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
