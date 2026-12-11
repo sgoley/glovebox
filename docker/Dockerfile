@@ -124,7 +124,12 @@ FROM sqlmesh AS sqlmesh-postgres
 
 USER root
 ARG SQLMESH_VERSION=""
-RUN uv pip install --system --no-cache "sqlmesh[postgres]${SQLMESH_VERSION:+==${SQLMESH_VERSION}}"
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libpq5 libpq-dev gcc libc6-dev \
+    && uv pip install --system --no-cache "sqlmesh[postgres]${SQLMESH_VERSION:+==${SQLMESH_VERSION}}" \
+    && apt-get purge -y libpq-dev gcc libc6-dev \
+    && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/*
 USER glovebox
 
 FROM core AS dbt-fusion
