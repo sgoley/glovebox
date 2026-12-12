@@ -109,7 +109,7 @@ from glovebox.verifiers import (
     run_verify_gate,
 )
 
-__version__ = "0.1.0a1"
+__version__ = "0.3.1"
 
 __all__ = [
     "AgentOrchestrator",
