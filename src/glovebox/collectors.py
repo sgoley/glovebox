@@ -10,7 +10,8 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -719,6 +720,159 @@ class DbtArtifactsSnapshotCollector(_CollectorBase):
         index_written = write_readonly_snapshot(mount_path / "snapshot_index.json", index_payload)
         artifacts.append(_artifact(index_written, config))
         return artifacts
+
+
+@dataclass(frozen=True)
+class SnapshotAttestation:
+    """Integrity and freshness attestation for a collected upstream snapshot."""
+
+    snapshot_id: str
+    source: str
+    collected_at: str
+    artifacts: dict[str, str]
+    max_staleness_seconds: int | None = None
+    digest: str = ""
+
+
+def _attestation_digest(payload: Mapping[str, Any]) -> str:
+    """SHA-256 over the canonical JSON of an attestation, excluding ``digest``."""
+
+    material = {key: value for key, value in payload.items() if key != "digest"}
+    canonical = json.dumps(material, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def build_snapshot_attestation(
+    snapshot: UpstreamSnapshot,
+    artifacts: Sequence[SnapshotArtifact],
+    *,
+    collected_at: datetime | None = None,
+    max_staleness_seconds: int | None = None,
+) -> dict[str, Any]:
+    """Build a signed-by-digest freshness attestation for snapshot artifacts."""
+
+    max_staleness = (
+        max_staleness_seconds
+        if max_staleness_seconds is not None
+        else getattr(snapshot, "max_staleness_seconds", None)
+    )
+
+    artifact_digests: dict[str, str] = {}
+    timestamps: list[datetime] = []
+    for artifact in artifacts:
+        digest = artifact.metadata.get("sha256")
+        if not digest:
+            digest = hashlib.sha256(artifact.path.read_bytes()).hexdigest()
+        artifact_digests[artifact.path.name] = str(digest)
+        if artifact.collected_at is not None:
+            collected = artifact.collected_at
+            if collected.tzinfo is None:
+                collected = collected.replace(tzinfo=UTC)
+            timestamps.append(collected)
+
+    if collected_at is not None:
+        moment = collected_at
+    elif timestamps:
+        moment = min(timestamps)
+    else:
+        moment = datetime.now(UTC)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    collected_at_iso = moment.astimezone(UTC).isoformat()
+
+    payload: dict[str, Any] = {
+        "snapshot_id": snapshot.id,
+        "source": snapshot.source,
+        "collected_at": collected_at_iso,
+        "artifacts": artifact_digests,
+        "max_staleness_seconds": max_staleness,
+        "digest": "",
+    }
+    payload["digest"] = _attestation_digest(payload)
+    return payload
+
+
+def write_snapshot_attestation(
+    target_dir: str | Path,
+    attestation: Mapping[str, Any],
+    *,
+    filename: str = "snapshot-attestation.json",
+) -> Path:
+    """Write an attestation as a canonical read-only JSON file."""
+
+    target_path = Path(target_dir) / filename
+    write_readonly_snapshot(target_path, dict(attestation))
+    return target_path
+
+
+def verify_snapshot_attestation(
+    attestation: Mapping[str, Any],
+    *,
+    max_age_seconds: int | None = None,
+    now_utc: datetime | None = None,
+    base_dir: str | Path | None = None,
+) -> list[str]:
+    """Verify attestation integrity, freshness, and on-disk artifact hashes.
+
+    Returns a list of error strings; an empty list means the attestation is valid.
+    """
+
+    errors: list[str] = []
+    for required in ("snapshot_id", "source", "collected_at", "artifacts", "digest"):
+        if required not in attestation or attestation.get(required) in (None, ""):
+            if required == "artifacts" and attestation.get(required) == {}:
+                continue
+            errors.append(f"Missing required attestation field: {required}")
+
+    if attestation.get("digest") != _attestation_digest(attestation):
+        errors.append("Attestation digest mismatch — attestation was tampered")
+
+    now = now_utc or datetime.now(UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+
+    collected_raw = attestation.get("collected_at")
+    collected: datetime | None = None
+    if isinstance(collected_raw, str) and collected_raw:
+        try:
+            collected = datetime.fromisoformat(collected_raw.replace("Z", "+00:00"))
+        except ValueError:
+            collected = None
+        if collected is not None and collected.tzinfo is None:
+            collected = collected.replace(tzinfo=UTC)
+    if collected is None:
+        errors.append(f"Unparseable collected_at timestamp: {collected_raw!r}")
+    else:
+        age_seconds = (now - collected).total_seconds()
+        if age_seconds < -300:
+            errors.append(
+                f"Attestation collected_at is {abs(age_seconds):.0f}s in the future — clock anomaly"
+            )
+        ttls = [
+            ttl
+            for ttl in (attestation.get("max_staleness_seconds"), max_age_seconds)
+            if ttl is not None
+        ]
+        if ttls:
+            effective_ttl = min(ttls)
+            if age_seconds > effective_ttl:
+                errors.append(
+                    f"Snapshot attestation is stale: age {age_seconds:.0f}s exceeds "
+                    f"max staleness {effective_ttl}s"
+                )
+
+    if base_dir is not None and isinstance(attestation.get("artifacts"), Mapping):
+        base = Path(base_dir)
+        for name, digest in attestation["artifacts"].items():
+            artifact_path = base / str(name)
+            if not artifact_path.is_file():
+                errors.append(f"Attested artifact is missing on disk: {name}")
+                continue
+            actual = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
+            if actual != str(digest):
+                errors.append(f"Artifact hash mismatch for {name}: on-disk content was modified")
+
+    return errors
 
 
 def get_snapshot_collector(

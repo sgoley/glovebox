@@ -1,6 +1,7 @@
 import hashlib
 import json
 import stat
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -9,9 +10,12 @@ from glovebox.collectors import (
     Airflow3SnapshotCollector,
     DagsterSnapshotCollector,
     DbtArtifactsSnapshotCollector,
+    build_snapshot_attestation,
     get_snapshot_collector,
     redact_payload,
+    verify_snapshot_attestation,
     write_readonly_snapshot,
+    write_snapshot_attestation,
 )
 from glovebox.manifest import UpstreamSnapshot
 
@@ -454,3 +458,109 @@ def test_get_snapshot_collector_maps_supported_sources(tmp_path: Path) -> None:
     unsupported = make_snapshot("custom", tmp_path / "custom.json")
     with pytest.raises(ValueError, match="no snapshot collector"):
         get_snapshot_collector(unsupported)
+
+
+def collect_dbt_snapshot(tmp_path: Path):
+    source = tmp_path / "baseline"
+    source.mkdir(exist_ok=True)
+    (source / "manifest.json").write_bytes(b'{"nodes":{}}')
+    mount = tmp_path / "snapshots" / "dbt"
+    snapshot = make_snapshot(
+        "dbt-artifacts",
+        mount,
+        artifacts=["manifest.json"],
+        config={"source_dir": str(source)},
+    )
+    artifacts = DbtArtifactsSnapshotCollector().collect(snapshot)
+    return snapshot, artifacts, mount
+
+
+def test_build_snapshot_attestation_digests_artifacts_and_verifies_fresh(tmp_path: Path) -> None:
+    snapshot, artifacts, mount = collect_dbt_snapshot(tmp_path)
+
+    attestation = build_snapshot_attestation(snapshot, artifacts)
+
+    assert attestation["snapshot_id"] == snapshot.id
+    assert attestation["source"] == "dbt-artifacts"
+    assert attestation["digest"]
+    assert attestation["artifacts"]["manifest.json"] == hashlib.sha256(
+        (mount / "manifest.json").read_bytes()
+    ).hexdigest()
+    assert verify_snapshot_attestation(attestation, base_dir=mount) == []
+
+
+def test_write_snapshot_attestation_is_readonly(tmp_path: Path) -> None:
+    snapshot, artifacts, _mount = collect_dbt_snapshot(tmp_path)
+    attestation = build_snapshot_attestation(snapshot, artifacts)
+
+    target = write_snapshot_attestation(tmp_path / "snapshots" / "dbt", attestation)
+
+    assert target.name == "snapshot-attestation.json"
+    assert file_mode(target) == 0o444
+    loaded = json.loads(target.read_text(encoding="utf-8"))
+    assert loaded["digest"] == attestation["digest"]
+    assert verify_snapshot_attestation(loaded) == []
+
+
+def test_verify_snapshot_attestation_stale_via_snapshot_ttl(tmp_path: Path) -> None:
+    snapshot, artifacts, _mount = collect_dbt_snapshot(tmp_path)
+    old_time = datetime.now(UTC) - timedelta(seconds=7200)
+    attestation = build_snapshot_attestation(
+        snapshot, artifacts, collected_at=old_time, max_staleness_seconds=3600
+    )
+
+    errors = verify_snapshot_attestation(attestation)
+    assert any("stale" in error for error in errors)
+
+
+def test_verify_snapshot_attestation_stale_via_max_age_override(tmp_path: Path) -> None:
+    snapshot, artifacts, _mount = collect_dbt_snapshot(tmp_path)
+    old_time = datetime.now(UTC) - timedelta(seconds=100)
+    attestation = build_snapshot_attestation(snapshot, artifacts, collected_at=old_time)
+
+    assert verify_snapshot_attestation(attestation, max_age_seconds=200) == []
+    errors = verify_snapshot_attestation(attestation, max_age_seconds=50)
+    assert any("stale" in error for error in errors)
+
+
+def test_verify_snapshot_attestation_detects_tampered_digest(tmp_path: Path) -> None:
+    snapshot, artifacts, _mount = collect_dbt_snapshot(tmp_path)
+    attestation = build_snapshot_attestation(snapshot, artifacts)
+    tampered = dict(attestation)
+    tampered["source"] = "custom"
+
+    errors = verify_snapshot_attestation(tampered)
+    assert any("digest mismatch" in error for error in errors)
+
+
+def test_verify_snapshot_attestation_detects_on_disk_hash_mismatch(tmp_path: Path) -> None:
+    snapshot, artifacts, mount = collect_dbt_snapshot(tmp_path)
+    attestation = build_snapshot_attestation(snapshot, artifacts)
+    target = mount / "manifest.json"
+    target.chmod(0o644)
+    target.write_bytes(b'{"nodes":{"evil":{}}}')
+
+    errors = verify_snapshot_attestation(attestation, base_dir=mount)
+    assert any("hash mismatch" in error for error in errors)
+
+
+def test_verify_snapshot_attestation_detects_missing_artifact_and_bad_timestamp(
+    tmp_path: Path,
+) -> None:
+    snapshot, artifacts, mount = collect_dbt_snapshot(tmp_path)
+    attestation = build_snapshot_attestation(snapshot, artifacts)
+
+    errors = verify_snapshot_attestation(attestation, base_dir=tmp_path / "empty")
+    assert any("missing on disk" in error for error in errors)
+
+    broken = dict(attestation)
+    broken["collected_at"] = "not-a-timestamp"
+    broken["digest"] = ""
+    errors = verify_snapshot_attestation(broken)
+    assert any("Unparseable" in error for error in errors)
+
+    future = dict(attestation)
+    future["collected_at"] = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    future["digest"] = ""
+    errors = verify_snapshot_attestation(future)
+    assert any("future" in error for error in errors)

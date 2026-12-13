@@ -9,6 +9,14 @@ from glovebox.adapters import (
     SnowflakeEngineAdapter,
     get_engine_adapter,
 )
+from glovebox.audit_chain import (
+    GENESIS_HASH,
+    AuditChainVerdict,
+    append_chained_audit_entry,
+    compute_entry_hash,
+    read_audit_chain_head,
+    verify_audit_chain,
+)
 from glovebox.breakers import (
     AntiPollError,
     AntiPollGuard,
@@ -17,12 +25,22 @@ from glovebox.breakers import (
     FailLoopError,
     FailLoopGuard,
 )
+from glovebox.bridge import (
+    DEFAULT_PROTECTED_PATHS,
+    BridgeAirlockVerdict,
+    extract_patch_paths,
+    verify_patch_scope,
+)
 from glovebox.broker import BrokerBudgetError, HostBroker
 from glovebox.collectors import (
     Airflow3SnapshotCollector,
     DagsterSnapshotCollector,
     DbtArtifactsSnapshotCollector,
+    SnapshotAttestation,
+    build_snapshot_attestation,
     get_snapshot_collector,
+    verify_snapshot_attestation,
+    write_snapshot_attestation,
 )
 from glovebox.dbt_handler import DbtHostHandler
 from glovebox.envelope import DataEnvelope, OutputSpiller
@@ -125,10 +143,12 @@ __all__ = [
     "AgentRuntimeConfig",
     "AntiPollError",
     "AntiPollGuard",
+    "AuditChainVerdict",
     "AssetGraph",
     "AssetNode",
     "BudgetExceededError",
     "BudgetTracker",
+    "BridgeAirlockVerdict",
     "BrokerBudgetError",
     "AgentsConfig",
     "BUILTIN_PROMPTS",
@@ -144,11 +164,13 @@ __all__ = [
     "SqlmeshHostHandler",
     "DbtArtifactsSnapshotCollector",
     "DataEnvelope",
+    "DEFAULT_PROTECTED_PATHS",
     "ExecutionReceipt",
     "FactNode",
     "FailLoopError",
     "FailLoopGuard",
     "GateVerdict",
+    "GENESIS_HASH",
     "IntentGraph",
     "IntentNode",
     "LockCheckConfig",
@@ -185,6 +207,7 @@ __all__ = [
     "SpcsConfig",
     "SpcsRenderBundle",
     "SnapshotArtifact",
+    "SnapshotAttestation",
     "ToolInvocation",
     "TableComparison",
     "ToolPolicy",
@@ -202,13 +225,18 @@ __all__ = [
     "WorkerAgentConfig",
     "__version__",
     "collect_runtime_attestation",
+    "append_chained_audit_entry",
+    "build_snapshot_attestation",
+    "compute_entry_hash",
     "compare_duckdb_tables",
     "evaluate_slim_escalation",
+    "extract_patch_paths",
     "format_verify_markdown",
     "load_manifest",
     "get_engine_adapter",
     "get_snapshot_collector",
     "render_spcs_bundle",
+    "read_audit_chain_head",
     "resolve_role_prompt",
     "run_lock_check",
     "run_prod_diff",
@@ -218,6 +246,10 @@ __all__ = [
     "sign_receipt",
     "verify_bundle",
     "verify_bundle_signature",
+    "verify_audit_chain",
+    "verify_patch_scope",
     "verify_receipt_signature",
+    "verify_snapshot_attestation",
+    "write_snapshot_attestation",
     "validate_manifest_dict",
 ]

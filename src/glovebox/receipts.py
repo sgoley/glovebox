@@ -13,6 +13,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from glovebox.audit_chain import verify_audit_chain
+from glovebox.bridge import verify_patch_scope
+from glovebox.collectors import verify_snapshot_attestation
+
 SignatureVerifier = Callable[[bytes, str, str, str | None], bool]
 
 _SIGNATURE_FIELDS = {"signature"}
@@ -46,6 +50,15 @@ def _signature_payload(value: ExecutionReceipt | ChangeBundle) -> bytes:
     # Bundles signed before runtime_attestation existed deserialize to an empty mapping.
     if data.get("runtime_attestation") == {}:
         data.pop("runtime_attestation")
+    # Bundles signed before the integration fields existed retain their old payload.
+    for name, default in (
+        ("audit_chain_root", None),
+        ("audit_entry_count", None),
+        ("snapshot_attestations", []),
+        ("changed_paths", []),
+    ):
+        if name in data and data[name] == default:
+            data.pop(name)
     return _canonical_bytes(data)
 
 
@@ -162,6 +175,10 @@ class ChangeBundle:
     signature: str | None = None
     key_id: str | None = None
     runtime_attestation: dict[str, Any] = field(default_factory=dict)
+    audit_chain_root: str | None = None
+    audit_entry_count: int | None = None
+    snapshot_attestations: list[dict[str, Any]] = field(default_factory=list)
+    changed_paths: list[str] = field(default_factory=list)
 
     def write(self, path: str | Path) -> Path:
         destination = Path(path)
@@ -300,6 +317,17 @@ def verify_bundle(
     required_selftest_checks: list[str] | None = None,
     required_gates: list[str] | None = None,
     allow_unsigned: bool = False,
+    patch_path: str | Path | None = None,
+    writable_paths: list[str] | None = None,
+    protected_paths: list[str] | None = None,
+    allow_protected_paths: list[str] | None = None,
+    enforce_patch_airlock: bool = False,
+    audit_log_path: str | Path | None = None,
+    require_audit_chain: bool = False,
+    max_snapshot_age_seconds: int | None = None,
+    require_snapshot_attestations: bool = False,
+    snapshot_base_dir: str | Path | None = None,
+    now_utc: datetime | None = None,
 ) -> GateVerdict:
     """Verify signatures, fingerprints, Git binding, attestation, and required gates.
 
@@ -447,6 +475,81 @@ def verify_bundle(
                 "Runtime attestation selftest_checks missing or failed: "
                 + ", ".join(incomplete_checks)
             )
+
+    if (
+        patch_path is not None
+        or writable_paths is not None
+        or protected_paths is not None
+        or allow_protected_paths is not None
+        or enforce_patch_airlock
+        or bundle.changed_paths
+    ):
+        try:
+            patch_scope = (
+                verify_patch_scope(
+                    Path(patch_path),
+                    writable_paths=writable_paths,
+                    protected_paths=protected_paths,
+                    allow_protected_paths=allow_protected_paths,
+                )
+                if patch_path is not None
+                else verify_patch_scope(
+                    bundle.changed_paths,
+                    writable_paths=writable_paths,
+                    protected_paths=protected_paths,
+                    allow_protected_paths=allow_protected_paths,
+                )
+            )
+        except (OSError, UnicodeError, ValueError) as exc:
+            errors.append(f"Could not verify patch scope: {exc}")
+        else:
+            errors.extend(patch_scope.errors)
+            if bundle.changed_paths and sorted(patch_scope.changed_paths) != sorted(
+                bundle.changed_paths
+            ):
+                errors.append(
+                    "Patch paths do not match the signed ChangeBundle changed_paths"
+                )
+
+    if require_audit_chain and not bundle.audit_chain_root:
+        errors.append("Change bundle is missing audit_chain_root")
+    if audit_log_path is not None:
+        if not bundle.audit_chain_root:
+            errors.append(
+                "Change bundle is missing audit_chain_root to verify audit_log_path"
+            )
+        try:
+            audit_verdict = verify_audit_chain(
+                audit_log_path,
+                expected_root=bundle.audit_chain_root,
+                expected_count=bundle.audit_entry_count,
+            )
+        except (OSError, UnicodeError) as exc:
+            errors.append(f"Could not verify audit log: {exc}")
+        else:
+            if not audit_verdict.passed:
+                errors.extend(audit_verdict.errors)
+
+    if require_snapshot_attestations and not bundle.snapshot_attestations:
+        errors.append("Change bundle is missing required snapshot_attestations")
+    if (
+        bundle.snapshot_attestations
+        or max_snapshot_age_seconds is not None
+        or snapshot_base_dir is not None
+        or require_snapshot_attestations
+    ):
+        for snapshot_attestation in bundle.snapshot_attestations:
+            try:
+                errors.extend(
+                    verify_snapshot_attestation(
+                        snapshot_attestation,
+                        max_age_seconds=max_snapshot_age_seconds,
+                        now_utc=now_utc,
+                        base_dir=snapshot_base_dir,
+                    )
+                )
+            except (OSError, TypeError, ValueError) as exc:
+                errors.append(f"Could not verify snapshot attestation: {exc}")
 
     gate_verdict = ReceiptGate.prove_completion(required_gates or [], bundle.receipts)
     missing = gate_verdict.missing_gates

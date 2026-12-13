@@ -132,11 +132,23 @@ def test_upstream_snapshot_parses_and_read_only_is_fixed() -> None:
             "artifacts": ["manifest.json", "run_results.json"],
             "lookbackHours": 24,
             "maxItems": 20,
+            "maxStalenessSeconds": 3600,
             "redactFields": ["user", "host"],
         }
     )
     assert snapshot.read_only is True
     assert snapshot.mount_path == "/fixtures/snapshots/dbt"
+    assert snapshot.max_staleness_seconds == 3600
+
+    with pytest.raises(ValidationError):
+        UpstreamSnapshot.model_validate(
+            {
+                "id": "dbt-metadata",
+                "source": "dbt-artifacts",
+                "mountPath": "/fixtures/snapshots/dbt",
+                "maxStalenessSeconds": 0,
+            }
+        )
 
     with pytest.raises(ValidationError):
         UpstreamSnapshot.model_validate(
@@ -188,8 +200,13 @@ def test_manifest_wires_upstream_snapshots_and_effective_tool_policy() -> None:
             "id": "airflow-context",
             "source": "airflow-runs",
             "mountPath": "/fixtures/snapshots/airflow",
+            "maxStalenessSeconds": 1800,
         }
     ]
+    data["sessions"] = {
+        "protectedPaths": [".github/workflows/**", "glovebox.yaml"],
+        "allowProtectedPaths": ["glovebox.yaml"],
+    }
     data["toolPolicy"] = {
         "mode": "governed-tools-only",
         "allowRawSql": False,
@@ -198,6 +215,11 @@ def test_manifest_wires_upstream_snapshots_and_effective_tool_policy() -> None:
     }
     manifest = GloveboxManifest.model_validate(data)
     assert manifest.upstream_snapshots[0].id == "airflow-context"
+    assert manifest.upstream_snapshots[0].max_staleness_seconds == 1800
+    assert manifest.sessions is not None
+    assert manifest.sessions.protected_paths == [".github/workflows/**", "glovebox.yaml"]
+    assert manifest.sessions.allow_protected_paths == ["glovebox.yaml"]
+    assert validate_manifest_dict(data) == []
     assert manifest.tool_policy is not None
     assert manifest.effective_tool_policy.allowed_agent_tools == [
         "inspect_upstream_snapshot",
@@ -208,6 +230,10 @@ def test_manifest_wires_upstream_snapshots_and_effective_tool_policy() -> None:
     manifest = GloveboxManifest.model_validate(data)
     assert manifest.tool_policy is None
     assert manifest.effective_tool_policy.mode == "governed-tools-only"
+
+    defaults = SessionsConfig()
+    assert defaults.protected_paths == []
+    assert defaults.allow_protected_paths == []
 
 
 def agents_data() -> dict:

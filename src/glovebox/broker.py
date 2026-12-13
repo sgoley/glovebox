@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import inspect
-import json
 import re
 import uuid
 from collections.abc import Callable, Mapping
@@ -15,6 +14,7 @@ from typing import Any
 
 from glovebox.adapters.base import check_namespace_policy
 from glovebox.adapters.sql import validate_readonly_sql
+from glovebox.audit_chain import append_chained_audit_entry, read_audit_chain_head
 from glovebox.breakers import AntiPollGuard, FailLoopError, FailLoopGuard
 from glovebox.envelope import DataEnvelope, OutputSpiller
 from glovebox.manifest import GloveboxManifest, Profile, ToolPolicy
@@ -456,25 +456,28 @@ class HostBroker:
     def _audit_failure(self, invocation: ToolInvocation, error: str) -> None:
         path = self.registry.audit_log_path
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as handle:
-                handle.write(
-                    json.dumps(
-                        {
-                            "at": datetime.now(UTC).isoformat(),
-                            "tool": invocation.name,
-                            "arguments": self._redact_honeytokens(invocation.arguments),
-                            "sql": None,
-                            "success": False,
-                            "error": error,
-                        },
-                        sort_keys=True,
-                        default=str,
-                    )
-                    + "\n"
-                )
+            entry = append_chained_audit_entry(
+                path,
+                {
+                    "at": datetime.now(UTC).isoformat(),
+                    "tool": invocation.name,
+                    "arguments": self._redact_honeytokens(invocation.arguments),
+                    "sql": None,
+                    "success": False,
+                    "error": error,
+                },
+            )
+            self.registry.last_audit_hash = entry["entry_hash"]
+            self.registry.audit_entry_count = entry["seq"]
         except OSError:
             pass
+
+    def audit_chain_state(self) -> tuple[str | None, int]:
+        """Return the current audit chain root and number of entries."""
+        try:
+            return read_audit_chain_head(self.registry.audit_log_path)
+        except OSError:
+            return self.registry.last_audit_hash, self.registry.audit_entry_count
 
     @staticmethod
     def _billed_bytes(metadata: Mapping[str, Any]) -> int:

@@ -5,11 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from glovebox.bridge import BridgeAirlockVerdict, verify_patch_scope
 from glovebox.manifest import SessionsConfig
 
 
@@ -34,6 +36,7 @@ class SandboxCheckResult:
     receipt_ids: list[str] = field(default_factory=list)
     passed: bool = True
     summary: str = ""
+    changed_paths: list[str] = field(default_factory=list)
 
 
 class SessionChainManager:
@@ -69,7 +72,40 @@ class SessionChainManager:
             check=False,
         )
 
-    def apply_parent_patch(self, patch_path: Path) -> None:
+    def check_patch_scope(
+        self,
+        patch_path: Path | None = None,
+        *,
+        writable_paths: Sequence[str] | None = None,
+        protected_paths: Sequence[str] | None = None,
+        allow_protected_paths: Sequence[str] | None = None,
+        use_default_protected: bool = True,
+    ) -> BridgeAirlockVerdict:
+        """Check a patch against protected and writable path scopes."""
+        patch = (
+            Path(patch_path)
+            if patch_path is not None
+            else self._configured_path(self.config.change_patch_path, "change.patch")
+        )
+        if not patch.is_absolute() and (self.repo_dir / patch).exists():
+            patch = self.repo_dir / patch
+        return verify_patch_scope(
+            patch,
+            writable_paths=writable_paths,
+            protected_paths=protected_paths,
+            allow_protected_paths=allow_protected_paths,
+            use_default_protected=use_default_protected,
+        )
+
+    def apply_parent_patch(
+        self,
+        patch_path: Path,
+        *,
+        enforce_airlock: bool = False,
+        writable_paths: Sequence[str] | None = None,
+        protected_paths: Sequence[str] | None = None,
+        allow_protected_paths: Sequence[str] | None = None,
+    ) -> None:
         """Apply the prior session's patch after checking it applies cleanly."""
         patch = Path(patch_path)
         if not patch.is_absolute() and (self.repo_dir / patch).exists():
@@ -77,6 +113,15 @@ class SessionChainManager:
         patch = patch.resolve()
         if not patch.is_file():
             raise FileNotFoundError(f"Parent change patch not found: {patch}")
+        if enforce_airlock:
+            verdict = verify_patch_scope(
+                patch,
+                writable_paths=writable_paths,
+                protected_paths=protected_paths,
+                allow_protected_paths=allow_protected_paths,
+            )
+            if not verdict.passed:
+                raise PermissionError("; ".join(verdict.errors) or "Patch failed airlock check")
         check = self._git("apply", "--check", str(patch))
         if check.returncode:
             message = check.stderr.decode(errors="replace").strip()

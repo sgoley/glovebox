@@ -142,6 +142,9 @@ class UpstreamSnapshot(GloveboxModel):
     artifacts: list[str] = Field(default_factory=list)
     lookback_hours: int | None = Field(default=None, ge=1, alias="lookbackHours")
     max_items: int | None = Field(default=None, ge=1, alias="maxItems")
+    max_staleness_seconds: int | None = Field(
+        default=None, ge=1, alias="maxStalenessSeconds"
+    )
     redact_fields: list[str] = Field(default_factory=list, alias="redactFields")
     config: dict[str, Any] = Field(default_factory=dict)
 
@@ -328,6 +331,10 @@ class SessionsConfig(GloveboxModel):
         default="/artifacts/sandbox-check.json", alias="sandboxCheckPath"
     )
     max_chain_depth: int = Field(default=10, ge=1, alias="maxChainDepth")
+    protected_paths: list[str] = Field(default_factory=list, alias="protectedPaths")
+    allow_protected_paths: list[str] = Field(
+        default_factory=list, alias="allowProtectedPaths"
+    )
 
 
 class NamespacePolicyConfig(GloveboxModel):

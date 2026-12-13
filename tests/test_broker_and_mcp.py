@@ -6,10 +6,13 @@ from pathlib import Path
 
 import pytest
 
+from glovebox.audit_chain import verify_audit_chain
+from glovebox.breakers import FailLoopError
 from glovebox.broker import BrokerBudgetError, HostBroker
 from glovebox.manifest import GloveboxManifest
 from glovebox.mcp_server import GloveboxMcpServer
 from glovebox.protocols.tooling import ToolPolicyViolationError
+from glovebox.tripwires import TripwireTriggeredError
 
 
 def manifest_data(*, limits: dict | None = None, fail_threshold: int = 3) -> dict:
@@ -371,3 +374,47 @@ def test_mcp_tripwire_error_blocks_dispatch_without_echoing_honeytoken(tmp_path:
     assert canary not in text
     assert adapter.queries == []
     assert broker.receipts[-1].gate_type == "security-tripwire"
+
+
+def test_broker_keeps_success_failure_and_tripwire_audits_in_one_chain(
+    tmp_path: Path,
+) -> None:
+    canary = "TEST_TRIPWIRE_VALUE"
+    data = manifest_data(fail_threshold=3)
+    data["toolPolicy"]["tripwires"] = {"honeytokens": [canary]}
+    calls = 0
+
+    def test_handler(_arguments):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {"success": True, "output": "passed"}
+        return {"success": False, "error": "example test failure"}
+
+    broker = HostBroker(
+        GloveboxManifest.model_validate(data),
+        workspace_dir=tmp_path / "workspace",
+        fixtures_dir=tmp_path / "fixtures",
+        artifacts_dir=tmp_path / "artifacts",
+        handlers={"run_tests": test_handler},
+    )
+
+    assert broker.call_tool("run_tests", {}, role="director")["success"]
+    assert not broker.call_tool("run_tests", {}, role="director")["success"]
+    assert not broker.call_tool("run_tests", {}, role="director")["success"]
+    with pytest.raises(FailLoopError):
+        broker.call_tool("run_tests", {}, role="director")
+    with pytest.raises(TripwireTriggeredError):
+        broker.call_tool("run_tests", {"value": canary}, role="director")
+
+    root, count = broker.audit_chain_state()
+    assert root is not None
+    assert count == broker.registry.audit_entry_count
+    assert root == broker.registry.last_audit_hash
+    verdict = verify_audit_chain(
+        broker.registry.audit_log_path,
+        expected_root=root,
+        expected_count=count,
+    )
+    assert verdict.passed
+    assert verdict.entry_count == count

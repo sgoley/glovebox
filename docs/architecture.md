@@ -52,6 +52,17 @@ The container contract is stable across profiles: `/workspace` holds project cod
 7. **Verification, receipts, and data contracts (`verify`).** Declarative gates describe style, tests, idempotency, data/schema diffs, and cost checks. Fingerprinted receipts can anchor a completion decision to evidence.
 8. **Checkpointing, coverage, and agents (`agents`).** Engine protocols define checkpoints; separate asset and run-intent graphs identify the affected surface and evidence; a Director and bounded Workers decompose and review work.
 
+## Modular settlement mental model
+
+| Layer | Glovebox boundary | Settlement role |
+| --- | --- | --- |
+| Execution | Ephemeral carve-out | Run project tools against isolated, short-lived state. |
+| RPC | `HostBroker` and `glovebox mcp` | Expose manifest-approved host operations through a governed interface. |
+| Oracles | Freshness-attested `upstreamSnapshots` | Supply bounded read-only context with verifiable age and artifact digests. |
+| Data Availability | Hash-chained `tool-audit.jsonl` → `audit_chain_root` | Commit the audit history into signed release evidence. |
+| Bridge Airlock | `verify_patch_scope` | Block patches outside writable scope or into protected control-plane paths. |
+| Settlement | `verify_bundle` | Check signatures, gates, Git binding, audit commitment, snapshot freshness, and patch scope before release. |
+
 ## Runtime defenses
 
 ### Governed tools and policy enforcement

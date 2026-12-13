@@ -245,6 +245,7 @@
           },
           "lookbackHours": { "type": "integer", "minimum": 1 },
           "maxItems": { "type": "integer", "minimum": 1 },
+          "maxStalenessSeconds": { "type": "integer", "minimum": 1 },
           "redactFields": {
             "type": "array",
             "items": { "type": "string" }
@@ -670,7 +671,17 @@
         "changePatchPath": { "type": "string", "default": "/artifacts/change.patch" },
         "emitSandboxCheck": { "type": "boolean", "default": true },
         "sandboxCheckPath": { "type": "string", "default": "/artifacts/sandbox-check.json" },
-        "maxChainDepth": { "type": "integer", "minimum": 1, "default": 10 }
+        "maxChainDepth": { "type": "integer", "minimum": 1, "default": 10 },
+        "protectedPaths": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "allowProtectedPaths": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        }
       }
     },
     "defaultProfile": {

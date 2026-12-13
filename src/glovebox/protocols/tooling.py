@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from glovebox.audit_chain import append_chained_audit_entry
 from glovebox.breakers import FailLoopGuard
 from glovebox.envelope import DataEnvelope, OutputSpiller
 from glovebox.manifest import ToolPolicy
@@ -63,6 +64,8 @@ class ToolRegistry:
             Path(self.policy.spill_dir), self.policy.spill_max_bytes
         )
         self.data_envelope = data_envelope
+        self.last_audit_hash: str | None = None
+        self.audit_entry_count: int = 0
 
     def frame_untrusted_output(self, payload: str) -> str:
         return (self.data_envelope or DataEnvelope()).wrap(payload)
@@ -111,21 +114,18 @@ class ToolRegistry:
 
     def _audit(self, invocation: ToolInvocation, result: ToolResult) -> None:
         try:
-            self.audit_log_path.parent.mkdir(parents=True, exist_ok=True)
-            with self.audit_log_path.open("a", encoding="utf-8") as handle:
-                handle.write(
-                    json.dumps(
-                        {
-                            "at": datetime.now(UTC).isoformat(),
-                            "tool": invocation.name,
-                            "arguments": invocation.arguments,
-                            "sql": invocation.sql,
-                            "success": result.success,
-                            "error": result.error,
-                        },
-                        sort_keys=True,
-                    )
-                    + "\n"
-                )
+            entry = append_chained_audit_entry(
+                self.audit_log_path,
+                {
+                    "at": datetime.now(UTC).isoformat(),
+                    "tool": invocation.name,
+                    "arguments": invocation.arguments,
+                    "sql": invocation.sql,
+                    "success": result.success,
+                    "error": result.error,
+                },
+            )
+            self.last_audit_hash = entry["entry_hash"]
+            self.audit_entry_count = entry["seq"]
         except OSError:
             pass

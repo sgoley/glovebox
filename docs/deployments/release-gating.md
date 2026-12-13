@@ -3,7 +3,7 @@
 Glovebox replaces persistent `beta` and `staging` warehouse environments with an **ephemeral sandbox → signed receipt → direct PR to `main`** workflow:
 
 1. A pull request pins the proposed Git tree and the production baseline/manifest.
-2. The trusted host provisions a short-lived warehouse carve-out, such as the BigQuery family in [`examples/bigquery-dbt-hybrid/glovebox.yaml`](https://github.com/sgoley/glovebox/blob/main/examples/bigquery-dbt-hybrid/glovebox.yaml).
+2. The trusted host provisions a short-lived warehouse carve-out, such as the BigQuery family described in the hybrid example manifest.
 3. dbt slim deferral and release checks run against that sandbox. The host signs every receipt and writes `receipts/bundle.json`.
 4. CI or an orchestrator verifies the bundle fail-closed. Only a valid bundle bound to the expected tree and baseline may trigger the production dbt run.
 5. The PR merges directly to `main`; the ephemeral family is torn down or held briefly for review. There is no long-lived pre-production warehouse copy to drift, leak, or incur standing cost.
@@ -28,6 +28,17 @@ verify_bundle(
     required_selftest_checks=None,
     required_gates=None,
     allow_unsigned=False,
+    patch_path=None,
+    writable_paths=None,
+    protected_paths=None,
+    allow_protected_paths=None,
+    enforce_patch_airlock=False,
+    audit_log_path=None,
+    require_audit_chain=False,
+    max_snapshot_age_seconds=None,
+    require_snapshot_attestations=False,
+    snapshot_base_dir=None,
+    now_utc=None,
 ) -> GateVerdict
 ```
 
@@ -42,6 +53,8 @@ verify_bundle(
 Values in `required_gates` match each receipt's `gate_type`, not the display `name` in `verify`. In the reference manifest, the dbt release-check gate is named `release-checks-dbt-test`, but its receipt gate type is `dbt-test`; the release contract therefore uses `required_gates=["dbt-dry-run", "dbt-test", "cost-gate"]`.
 
 Keep `allow_unsigned=False` in release automation. Treat missing expected SHAs, missing secrets, unreadable bundles, verifier exceptions, and a `False` verdict as release failures.
+
+The signer should include `changed_paths`, `audit_chain_root` and `audit_entry_count`, plus snapshot attestations in the bundle. Pass `patch_path` with the writable scope to enforce the airlock; when signed `changed_paths` are present, the patch must match them. Pass `audit_log_path` with `require_audit_chain=True` to verify the committed audit root and count. Set `max_snapshot_age_seconds` and `require_snapshot_attestations=True` when the release requires fresh oracle inputs.
 
 ## Runtime attestation release binding
 
@@ -78,6 +91,9 @@ REQUIRED_SELFTEST_CHECKS = [
     "no_network_egress",
 ]
 BUNDLE_PATH = Path(os.environ.get("GLOVEBOX_BUNDLE_PATH", "/artifacts/receipts/bundle.json"))
+AUDIT_LOG_PATH = Path(os.environ.get("GLOVEBOX_AUDIT_LOG_PATH", "/artifacts/tool-audit.jsonl"))
+PATCH_PATH = Path(os.environ.get("GLOVEBOX_PATCH_PATH", "/artifacts/change.patch"))
+WRITABLE_PATHS = ["models/**", "macros/**", "tests/**"]
 
 
 def _binding_value(conf: dict, key: str) -> str:
@@ -115,6 +131,12 @@ def glovebox_release_gate():
             required_image_digest=required_image_digest,
             required_selftest_checks=REQUIRED_SELFTEST_CHECKS,
             required_gates=REQUIRED_GATES,
+            audit_log_path=AUDIT_LOG_PATH,
+            require_audit_chain=True,
+            patch_path=PATCH_PATH,
+            writable_paths=WRITABLE_PATHS,
+            max_snapshot_age_seconds=3600,
+            require_snapshot_attestations=True,
         )
         details = {
             "errors": verdict.errors,
@@ -171,6 +193,9 @@ REQUIRED_SELFTEST_CHECKS = [
     "no_network_egress",
 ]
 BUNDLE_PATH = Path(os.environ.get("GLOVEBOX_BUNDLE_PATH", "/artifacts/receipts/bundle.json"))
+AUDIT_LOG_PATH = Path(os.environ.get("GLOVEBOX_AUDIT_LOG_PATH", "/artifacts/tool-audit.jsonl"))
+PATCH_PATH = Path(os.environ.get("GLOVEBOX_PATCH_PATH", "/artifacts/change.patch"))
+WRITABLE_PATHS = ["models/**", "macros/**", "tests/**"]
 
 
 def _required_env(name: str) -> str:
@@ -191,6 +216,12 @@ def verify_sandbox_bundle() -> dict:
         required_image_digest=_required_env("GLOVEBOX_REQUIRED_IMAGE_DIGEST"),
         required_selftest_checks=REQUIRED_SELFTEST_CHECKS,
         required_gates=REQUIRED_GATES,
+        audit_log_path=AUDIT_LOG_PATH,
+        require_audit_chain=True,
+        patch_path=PATCH_PATH,
+        writable_paths=WRITABLE_PATHS,
+        max_snapshot_age_seconds=3600,
+        require_snapshot_attestations=True,
     )
     details = {
         "errors": verdict.errors,

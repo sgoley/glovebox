@@ -137,3 +137,56 @@ def test_lockcheck_reports_deleted_files_and_absent_files_without_crashing(tmp_p
     report = run_lock_check(repo, ["uv.lock", "future.lock"], base_ref="HEAD")
     assert not report.passed
     assert [item.status for item in report.checked_files] == ["deleted", "unchanged"]
+
+
+def workflow_patch(path: Path) -> Path:
+    patch = path / "workflow.patch"
+    patch.write_text(
+        """diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1 @@
++name: ci
+""",
+        encoding="utf-8",
+    )
+    return patch
+
+
+def test_check_patch_scope_defaults_to_configured_change_patch(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    init_repo(repo)
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    patch = workflow_patch(artifacts)
+    configured = artifacts / "change.patch"
+    configured.write_text(patch.read_text(encoding="utf-8"), encoding="utf-8")
+    manager = SessionChainManager(repo, artifacts, SessionsConfig())
+
+    verdict = manager.check_patch_scope()
+    assert not verdict.passed
+    assert verdict.protected_violations == [".github/workflows/ci.yml"]
+
+    explicit = manager.check_patch_scope(patch)
+    assert explicit.protected_violations == [".github/workflows/ci.yml"]
+
+
+def test_apply_parent_patch_airlock_refuses_protected_paths(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    init_repo(repo)
+    (repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+    git(repo, "add", "tracked.txt")
+    git(repo, "commit", "-m", "base")
+    patch = workflow_patch(tmp_path)
+    manager = SessionChainManager(repo, tmp_path / "artifacts", SessionsConfig())
+
+    try:
+        manager.apply_parent_patch(patch, enforce_airlock=True)
+    except PermissionError as exc:
+        assert "protected paths" in str(exc)
+        assert ".github/workflows/ci.yml" in str(exc)
+    else:
+        raise AssertionError("protected parent patch unexpectedly passed the airlock")
+    assert not (repo / ".github/workflows/ci.yml").exists()

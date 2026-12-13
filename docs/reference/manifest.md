@@ -74,6 +74,7 @@ Unless noted, nested objects are closed (`additionalProperties: false`). List fi
 | `upstreamSnapshots[].artifacts` | string array | Optional selected artifact names. |
 | `upstreamSnapshots[].lookbackHours` | integer | Optional positive lookback. |
 | `upstreamSnapshots[].maxItems` | integer | Optional positive maximum record count. |
+| `upstreamSnapshots[].maxStalenessSeconds` | integer | Optional minimum 1; maximum age accepted for a collected snapshot attestation. |
 | `upstreamSnapshots[].redactFields` | string array | Fields removed or masked by the trusted collector. |
 | `upstreamSnapshots[].config` | object | Arbitrary source-specific collector configuration. |
 
@@ -119,6 +120,15 @@ For dbt Core and dbt Fusion, `defer` and `favorState` describe slim deferral aga
 | `toolPolicy.requireReceiptsForCompletion` | boolean | Default `true`. |
 | `toolPolicy.receiptsDir` | string | Default `/artifacts/receipts`. |
 | `toolPolicy.auditLogPath` | string | Default `/artifacts/tool-audit.jsonl`. |
+
+## Sessions and patch scope
+
+| Field | Type | Constraint or default |
+| --- | --- | --- |
+| `sessions.protectedPaths` | string array | Additional paths blocked by the patch-scope airlock; default `[]`. |
+| `sessions.allowProtectedPaths` | string array | Explicit paths or globs exempted from protected-path checks; default `[]`. |
+
+The patch airlock also applies the built-in protected-path patterns. Allowlist entries are intended for deliberate, reviewed exceptions.
 
 ## Agents and prompts
 

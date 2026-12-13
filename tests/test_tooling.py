@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from glovebox.audit_chain import verify_audit_chain
 from glovebox.manifest import ToolPolicy
 from glovebox.protocols.tooling import (
     GovernedTool,
@@ -91,3 +92,25 @@ def test_registry_frames_string_output_and_spills_large_payload(tmp_path: Path) 
     assert "framed_output" in result.metadata
     assert result.metadata["framed_output"].count("GLOVEBOX_DATA") == 2
     assert "glovebox-data-marker-removed" in result.metadata["framed_output"]
+
+
+def test_registry_audit_log_is_hash_chained_and_tracks_head(tmp_path: Path) -> None:
+    tool_registry = registry(tmp_path)
+    tool_registry.register(EchoTool())
+
+    tool_registry.invoke(ToolInvocation("preview_sample", {"table": "events"}))
+    tool_registry.invoke(ToolInvocation("preview_sample", {"table": "users"}))
+
+    audit_path = tmp_path / "audit.jsonl"
+    verdict = verify_audit_chain(audit_path)
+    assert verdict.passed is True
+    assert verdict.entry_count == 2
+    assert tool_registry.audit_entry_count == 2
+    assert tool_registry.last_audit_hash == verdict.chain_root
+
+    verdict_with_expectations = verify_audit_chain(
+        audit_path,
+        expected_root=tool_registry.last_audit_hash,
+        expected_count=tool_registry.audit_entry_count,
+    )
+    assert verdict_with_expectations.passed is True
