@@ -8,7 +8,7 @@ import os
 import shlex
 import subprocess
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -29,6 +29,7 @@ from glovebox.receipts import (
     verify_receipt_signature,
 )
 from glovebox.sessions import SandboxCheckResult, SessionChainManager, SessionHandoff
+from glovebox.tripwires import TripwireTriggeredError
 
 
 @dataclass
@@ -151,6 +152,9 @@ class HostSubprocessDriver:
         "DBT_CLOUD_API_TOKEN",
         "GLOVEBOX_SIGNING_KEY",
         "GLOVEBOX_HOST_EXECUTOR",
+        "SSH_AUTH_SOCK",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
     )
 
     def __init__(
@@ -268,11 +272,20 @@ class AgentLoopRunner:
         while self._step_count < self.max_steps:
             try:
                 action = self._next_action("director", None, self._history, goal)
+            except TripwireTriggeredError as exc:
+                return self._aborted_tripwire(exc)
             except (StopIteration, BudgetExceededError) as exc:
                 return self._blocked(str(exc) or "Agent budget exhausted", final_summary)
             self._step_count += 1
+            try:
+                self._inspect_action(action)
+            except TripwireTriggeredError as exc:
+                return self._aborted_tripwire(exc)
             if action.kind == "tool_call":
-                self._dispatch_tool("director", action)
+                try:
+                    self._dispatch_tool("director", action)
+                except TripwireTriggeredError as exc:
+                    return self._aborted_tripwire(exc)
             elif action.kind == "delegate_worker":
                 worker_name = action.worker_name or ""
                 if (
@@ -326,7 +339,12 @@ class AgentLoopRunner:
                     self.projection_config,
                     self.snapshots,
                 )
-                worker_result = self._run_worker(worker_name, worker_goal, projection, intent_id)
+                try:
+                    worker_result = self._run_worker(
+                        worker_name, worker_goal, projection, intent_id
+                    )
+                except TripwireTriggeredError as exc:
+                    return self._aborted_tripwire(exc)
                 self._history.append(
                     {
                         "role": f"worker:{worker_name}",
@@ -420,20 +438,32 @@ class AgentLoopRunner:
             )
         return self.driver
 
+    def _inspect_action(self, action: AgentTurnAction) -> None:
+        tripwire_guard = getattr(self.broker, "tripwire_guard", None)
+        if tripwire_guard is not None:
+            tripwire_guard.inspect(
+                {
+                    "arguments": action.arguments,
+                    "summary": action.summary,
+                    "worker_goal": action.worker_goal,
+                },
+                surface="agent_action",
+                tool_name=action.tool_name,
+            )
+
     def _dispatch_tool(self, role: str, action: AgentTurnAction) -> None:
         if not action.tool_name:
             self._history.append({"role": "system", "content": "tool_call requires tool_name"})
             return
         try:
             result = self.broker.call_tool(action.tool_name, action.arguments, role=role)
+        except TripwireTriggeredError:
+            self._sync_receipt_ids()
+            raise
         except Exception as exc:
             result = {"tool": action.tool_name, "success": False, "error": str(exc)}
         if result.get("success"):
-            self._receipt_ids.extend(
-                receipt.receipt_id
-                for receipt in getattr(self.broker, "receipts", [])
-                if receipt.receipt_id not in self._receipt_ids
-            )
+            self._sync_receipt_ids()
         self._history.append(
             {
                 "role": "tool",
@@ -460,6 +490,7 @@ class AgentLoopRunner:
                 return {"status": "blocked", "summary": str(exc) or "Worker budget exhausted"}
             self._step_count += 1
             local_steps += 1
+            self._inspect_action(action)
             if action.kind == "tool_call":
                 old_history = self._history
                 self._history = worker_history
@@ -551,6 +582,23 @@ class AgentLoopRunner:
             "change_patch": str(patch_path),
             "handoff": str(handoff_path),
             "sandbox_check": str(check_path),
+        }
+
+    def _sync_receipt_ids(self) -> None:
+        self._receipt_ids.extend(
+            receipt.receipt_id
+            for receipt in getattr(self.broker, "receipts", [])
+            if receipt.receipt_id not in self._receipt_ids
+        )
+
+    def _aborted_tripwire(self, exc: TripwireTriggeredError) -> dict[str, Any]:
+        self._sync_receipt_ids()
+        return {
+            "status": "aborted_tripwire",
+            "reason": str(exc),
+            "tripwire": asdict(exc.event),
+            "steps": self._step_count,
+            "receipt_ids": list(self._receipt_ids),
         }
 
     def _blocked(self, reason: str, summary: str) -> dict[str, Any]:

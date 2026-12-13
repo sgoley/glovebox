@@ -6,6 +6,7 @@ import argparse
 import importlib
 import json
 import os
+import socket
 import sys
 import tempfile
 import uuid
@@ -42,6 +43,8 @@ FORBIDDEN_CREDENTIAL_ENV_VARS = (
     "GLOVEBOX_SIGNING_KEY",
 )
 
+FORBIDDEN_SANDBOX_ENV_VARS = ("SSH_AUTH_SOCK", "GITHUB_TOKEN", "GH_TOKEN")
+
 FORBIDDEN_CREDENTIAL_FILES = (
     ".aws/credentials",
     ".config/gcloud/application_default_credentials.json",
@@ -50,7 +53,53 @@ FORBIDDEN_CREDENTIAL_FILES = (
     ".kube/config",
     ".pi/agent/auth.json",
     ".netrc",
+    ".ssh/id_rsa",
+    ".ssh/id_ed25519",
+    ".ssh/id_ecdsa",
+    ".ssh/id_dsa",
 )
+
+
+def _check_no_network_egress() -> bool:
+    try:
+        socket.getaddrinfo("example.com", 443)
+    except OSError:
+        pass
+    else:
+        return False
+
+    try:
+        connection = socket.create_connection(("1.1.1.1", 443), timeout=0.5)
+    except OSError:
+        pass
+    else:
+        connection.close()
+        return False
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            udp.settimeout(0.5)
+            udp.connect(("1.1.1.1", 53))
+            udp.send(b"\x00")
+    except OSError:
+        return True
+    return False
+
+
+def _check_hardened_proc(status_path: Path = Path("/proc/self/status")) -> bool:
+    try:
+        lines = status_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    values = {}
+    for line in lines:
+        if line.startswith(("NoNewPrivs:", "CapEff:")):
+            key, value = line.split(":", 1)
+            values[key] = value.strip()
+    try:
+        return values.get("NoNewPrivs") == "1" and int(values.get("CapEff", ""), 16) == 0
+    except ValueError:
+        return False
 
 
 def _manifest_arg(parser: argparse.ArgumentParser) -> None:
@@ -906,11 +955,15 @@ def _cmd_selftest(args: argparse.Namespace) -> int:
     checks["credential_environment"] = not any(
         key in os.environ for key in FORBIDDEN_CREDENTIAL_ENV_VARS
     )
-    if (
+    clean_home_required = (
         args.require_clean_home
         or os.environ.get("GLOVEBOX_SELFTEST_CLEAN_HOME") == "1"
         or is_sandbox_container()
-    ):
+    )
+    if clean_home_required:
+        checks["credential_environment"] = checks["credential_environment"] and not any(
+            key in os.environ for key in FORBIDDEN_SANDBOX_ENV_VARS
+        )
         home = Path(os.environ["HOME"]) if "HOME" in os.environ else Path.home()
         checks["credential_files"] = not any(
             (home / relative_path).exists() for relative_path in FORBIDDEN_CREDENTIAL_FILES
@@ -927,6 +980,10 @@ def _cmd_selftest(args: argparse.Namespace) -> int:
             except OSError:
                 ro = True
         checks["readonly_fixtures"] = ro
+    if args.require_no_network or os.getenv("GLOVEBOX_REQUIRE_NO_NETWORK") == "1":
+        checks["no_network_egress"] = _check_no_network_egress()
+    if args.require_hardened_proc or os.getenv("GLOVEBOX_REQUIRE_HARDENED_PROC") == "1":
+        checks["hardened_proc"] = _check_hardened_proc()
     if args.json:
         print(json.dumps({"passed": all(checks.values()), "checks": checks}, sort_keys=True))
     else:
@@ -1057,6 +1114,8 @@ def build_parser() -> argparse.ArgumentParser:
     selftest.add_argument("--require-non-root", action="store_true")
     selftest.add_argument("--require-ro-fixtures", action="store_true")
     selftest.add_argument("--require-clean-home", action="store_true")
+    selftest.add_argument("--require-no-network", action="store_true")
+    selftest.add_argument("--require-hardened-proc", action="store_true")
     selftest.add_argument("--json", action="store_true")
     selftest.set_defaults(handler=_cmd_selftest)
 

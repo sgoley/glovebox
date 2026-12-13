@@ -28,6 +28,16 @@ if [[ "$selftest_enabled" != "0" && "$selftest_enabled" != "false" && "$selftest
   if [[ "$require_ro_fixtures" == "1" || "$require_ro_fixtures" == "true" || "$require_ro_fixtures" == "yes" || "$require_ro_fixtures" == "on" ]]; then
     selftest_args+=(--require-ro-fixtures)
   fi
+  require_no_network="${GLOVEBOX_REQUIRE_NO_NETWORK:-}"
+  require_no_network="${require_no_network,,}"
+  if [[ "$require_no_network" == "1" || "$require_no_network" == "true" || "$require_no_network" == "yes" || "$require_no_network" == "on" ]]; then
+    selftest_args+=(--require-no-network)
+  fi
+  require_hardened_proc="${GLOVEBOX_REQUIRE_HARDENED_PROC:-}"
+  require_hardened_proc="${require_hardened_proc,,}"
+  if [[ "$require_hardened_proc" == "1" || "$require_hardened_proc" == "true" || "$require_hardened_proc" == "yes" || "$require_hardened_proc" == "on" ]]; then
+    selftest_args+=(--require-hardened-proc)
+  fi
   glovebox selftest "${selftest_args[@]}" >&2
 fi
 

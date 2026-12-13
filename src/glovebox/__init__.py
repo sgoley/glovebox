@@ -54,6 +54,7 @@ from glovebox.manifest import (
     SeverityPolicyConfig,
     ToolPolicy,
     TransformConfig,
+    TripwireConfig,
     UpstreamSnapshot,
     VerifyGate,
     WorkerAgentConfig,
@@ -81,6 +82,7 @@ from glovebox.receipts import (
     GateVerdict,
     ReceiptGate,
     SignatureVerifier,
+    collect_runtime_attestation,
     sign_bundle,
     sign_receipt,
     verify_bundle,
@@ -98,6 +100,7 @@ from glovebox.runtime_loop import (
 from glovebox.sessions import SandboxCheckResult, SessionChainManager, SessionHandoff
 from glovebox.spcs import SpcsConfig, SpcsRenderBundle, render_spcs_bundle
 from glovebox.sqlmesh_handler import SqlmeshHostHandler
+from glovebox.tripwires import TripwireEvent, TripwireGuard, TripwireTriggeredError
 from glovebox.verifiers import (
     ProdDiffResult,
     TableComparison,
@@ -188,12 +191,17 @@ __all__ = [
     "ToolPolicyViolationError",
     "ToolRegistry",
     "ToolResult",
+    "TripwireConfig",
+    "TripwireEvent",
+    "TripwireGuard",
+    "TripwireTriggeredError",
     "UpstreamSnapshot",
     "UpstreamSnapshotCollector",
     "TransformConfig",
     "VerifyGate",
     "WorkerAgentConfig",
     "__version__",
+    "collect_runtime_attestation",
     "compare_duckdb_tables",
     "evaluate_slim_escalation",
     "format_verify_markdown",

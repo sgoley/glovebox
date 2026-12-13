@@ -350,6 +350,28 @@
         "auditLogPath": {
           "type": "string",
           "default": "/artifacts/tool-audit.jsonl"
+        },
+        "tripwires": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Runtime honeytoken and forbidden-pattern tripwires inspected across tool inputs, tool outputs, and agent actions.",
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "honeytokens": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "default": [],
+              "description": "Exact secret or canary strings watched in governed runtime traffic."
+            },
+            "forbiddenPatterns": {
+              "type": "array",
+              "items": { "type": "string", "format": "regex" },
+              "default": [],
+              "description": "Regular expressions for forbidden datasets, tables, or canary markers."
+            },
+            "abortOnTrigger": { "type": "boolean", "default": true },
+            "teardownOnTrigger": { "type": "boolean", "default": true }
+          }
         }
       }
     },

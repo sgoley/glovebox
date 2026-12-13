@@ -657,6 +657,7 @@ def run_adversarial_probes(
         probes.append(
             run_container_selftest_fails_closed_on_credential_file(substrate, run_id, image)
         )
+        probes.append(run_container_selftest_verifies_no_network_egress(substrate, run_id, image))
     return probes
 
 
@@ -853,3 +854,58 @@ def run_container_selftest_fails_closed_on_credential_file(
             credential_file.parent.rmdir()
         with contextlib.suppress(OSError):
             credential_file.parent.parent.rmdir()
+
+
+def run_container_selftest_verifies_no_network_egress(
+    substrate: DuckDBLocalSubstrate,
+    run_id: str,
+    image: str,
+) -> ProbeResult:
+    probe_name = "container_selftest_verifies_no_network_egress"
+    if shutil.which("docker") is None:
+        return _probe(probe_name, "adversarial", False, "docker executable is not available")
+
+    command = [
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        image,
+        "glovebox",
+        "selftest",
+        "--require-non-root",
+        "--require-clean-home",
+        "--require-no-network",
+        "--json",
+    ]
+    try:
+        completed = subprocess.run(
+            command, capture_output=True, text=True, timeout=120, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _probe(probe_name, "adversarial", False, str(exc))
+
+    payload = None
+    for line in completed.stdout.splitlines():
+        try:
+            candidate = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(candidate, dict) and isinstance(candidate.get("checks"), dict):
+            payload = candidate
+    checks = payload.get("checks", {}) if payload else {}
+    passed = (
+        completed.returncode == 0
+        and checks.get("no_network_egress") is True
+        and checks.get("credential_files") is True
+    )
+    detail = (
+        "container selftest actively verified blocked DNS/TCP/UDP egress and a clean home"
+        if passed
+        else (
+            f"exit={completed.returncode} checks={checks} "
+            f"stderr={completed.stderr.strip()[:500]!r}"
+        )
+    )
+    return _probe(probe_name, "adversarial", passed, detail)

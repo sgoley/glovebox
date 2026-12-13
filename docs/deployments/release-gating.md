@@ -23,6 +23,9 @@ verify_bundle(
     expected_tree_sha=None,
     expected_commit_sha=None,
     expected_baseline_sha=None,
+    min_outer_sandbox_version=None,
+    required_image_digest=None,
+    required_selftest_checks=None,
     required_gates=None,
     allow_unsigned=False,
 ) -> GateVerdict
@@ -30,7 +33,7 @@ verify_bundle(
 
 `GateVerdict` has these attributes:
 
-- `passed`: `True` only when signature, fingerprint, Git/baseline binding, and required-gate checks all pass;
+- `passed`: `True` only when signature, fingerprint, Git/baseline binding, runtime attestation policy, and required-gate checks all pass;
 - `missing_gates`: required gate types with no valid receipt;
 - `failed_gates`: required gate types without a passing receipt;
 - `tampered_receipts`: bundle or receipt IDs whose signature or fingerprint is invalid;
@@ -39,6 +42,18 @@ verify_bundle(
 Values in `required_gates` match each receipt's `gate_type`, not the display `name` in `verify`. In the reference manifest, the dbt release-check gate is named `release-checks-dbt-test`, but its receipt gate type is `dbt-test`; the release contract therefore uses `required_gates=["dbt-dry-run", "dbt-test", "cost-gate"]`.
 
 Keep `allow_unsigned=False` in release automation. Treat missing expected SHAs, missing secrets, unreadable bundles, verifier exceptions, and a `False` verdict as release failures.
+
+## Runtime attestation release binding
+
+The trusted signing host should populate `ChangeBundle.runtime_attestation` with `collect_runtime_attestation(...)` before signing. Because the mapping is part of the signed bundle payload, changing the outer sandbox version, image digest, or self-test results after signing invalidates the bundle signature.
+
+A production release gate should fail closed with attestation policy in addition to Git and gate binding:
+
+- `min_outer_sandbox_version="0.51.0"` rejects evidence from outer sandbox versions below the patched minimum;
+- `required_image_digest` pins the exact sandbox image digest approved for the release;
+- `required_selftest_checks=["duckdb_lockdown", "credential_environment", "credential_files", "no_network_egress"]` requires each named self-test to be present and explicitly `True`.
+
+Missing attestation, an unparsable or lower outer-sandbox version, a digest mismatch, or a missing/false self-test therefore rejects the bundle before production mutation.
 
 ## Airflow 3 release gate
 
@@ -56,6 +71,12 @@ from airflow.sdk import dag, task
 from glovebox.receipts import verify_bundle
 
 REQUIRED_GATES = ["dbt-dry-run", "dbt-test", "cost-gate"]
+REQUIRED_SELFTEST_CHECKS = [
+    "duckdb_lockdown",
+    "credential_environment",
+    "credential_files",
+    "no_network_egress",
+]
 BUNDLE_PATH = Path(os.environ.get("GLOVEBOX_BUNDLE_PATH", "/artifacts/receipts/bundle.json"))
 
 
@@ -83,12 +104,16 @@ def glovebox_release_gate():
         conf = dict(getattr(dag_run, "conf", None) or {})
         expected_tree_sha = _binding_value(conf, "expected_tree_sha")
         expected_baseline_sha = _binding_value(conf, "expected_baseline_sha")
+        required_image_digest = _binding_value(conf, "required_image_digest")
 
         verdict = verify_bundle(
             BUNDLE_PATH,
             secret_key=secret_key,
             expected_tree_sha=expected_tree_sha,
             expected_baseline_sha=expected_baseline_sha,
+            min_outer_sandbox_version="0.51.0",
+            required_image_digest=required_image_digest,
+            required_selftest_checks=REQUIRED_SELFTEST_CHECKS,
             required_gates=REQUIRED_GATES,
         )
         details = {
@@ -123,7 +148,7 @@ def glovebox_release_gate():
 glovebox_release_gate()
 ```
 
-The production dbt task belongs on a hardened worker with the production dbt credential. The verification task and the mutation task are separate so a failed signature, mismatched tree, mismatched baseline, missing gate, failed gate, or tampered receipt cannot fall through to production.
+The production dbt task belongs on a hardened worker with the production dbt credential. The verification task and the mutation task are separate so a failed signature, mismatched tree, mismatched baseline, unpatched outer sandbox, wrong image digest, missing or failed self-test, missing gate, failed gate, or tampered receipt cannot fall through to production.
 
 ## Dagster release gate
 
@@ -139,6 +164,12 @@ from dagster import Failure, In, MetadataValue, Out, job, op
 from glovebox.receipts import verify_bundle
 
 REQUIRED_GATES = ["dbt-dry-run", "dbt-test", "cost-gate"]
+REQUIRED_SELFTEST_CHECKS = [
+    "duckdb_lockdown",
+    "credential_environment",
+    "credential_files",
+    "no_network_egress",
+]
 BUNDLE_PATH = Path(os.environ.get("GLOVEBOX_BUNDLE_PATH", "/artifacts/receipts/bundle.json"))
 
 
@@ -156,6 +187,9 @@ def verify_sandbox_bundle() -> dict:
         secret_key=_required_env("GLOVEBOX_RECEIPT_HMAC_KEY"),
         expected_tree_sha=_required_env("GLOVEBOX_EXPECTED_TREE_SHA"),
         expected_baseline_sha=_required_env("GLOVEBOX_EXPECTED_BASELINE_SHA"),
+        min_outer_sandbox_version="0.51.0",
+        required_image_digest=_required_env("GLOVEBOX_REQUIRED_IMAGE_DIGEST"),
+        required_selftest_checks=REQUIRED_SELFTEST_CHECKS,
         required_gates=REQUIRED_GATES,
     )
     details = {

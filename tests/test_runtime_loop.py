@@ -97,8 +97,12 @@ def make_runner(
     reserve: int = 0,
     graph: AssetGraph | None = None,
     intents: IntentGraph | None = None,
+    tripwires: dict | None = None,
 ) -> tuple[AgentLoopRunner, ScriptedDriver]:
-    manifest = GloveboxManifest.model_validate(manifest_data(reserve=reserve))
+    data = manifest_data(reserve=reserve)
+    if tripwires is not None:
+        data["toolPolicy"]["tripwires"] = tripwires
+    manifest = GloveboxManifest.model_validate(data)
     artifacts = tmp_path / "artifacts"
     broker = HostBroker(
         manifest,
@@ -277,10 +281,56 @@ def test_run_dry_run_cli_prints_runtime_and_tool_surface(tmp_path: Path, capsys)
     assert "Session chain:" in output
 
 
+def test_agent_loop_aborts_when_honeytoken_appears_in_agent_action(tmp_path: Path) -> None:
+    canary = "CANARY_TOKEN_123"
+    runner, driver = make_runner(
+        tmp_path,
+        {
+            "director": [
+                AgentTurnAction(kind="complete", summary=f"finish with {canary}"),
+                AgentTurnAction(kind="complete", summary="This turn must never run."),
+            ]
+        },
+        tripwires={"honeytokens": [canary]},
+    )
+
+    result = runner.run("Complete safely")
+
+    assert result["status"] == "aborted_tripwire"
+    assert result["tripwire"]["surface"] == "agent_action"
+    assert result["tripwire"]["trigger_kind"] == "honeytoken"
+    assert canary not in result["reason"]
+    assert result["steps"] == 1
+    assert len(driver.contexts["director"]) == 1
+
+
+def test_agent_loop_aborts_when_honeytoken_appears_in_tool_output(tmp_path: Path) -> None:
+    runner, driver = make_runner(
+        tmp_path,
+        {
+            "director": [
+                AgentTurnAction(kind="tool_call", tool_name="run_tests"),
+                AgentTurnAction(kind="complete", summary="This turn must never run."),
+            ]
+        },
+        tripwires={"honeytokens": ["tests passed"]},
+    )
+
+    result = runner.run("Run verification")
+
+    assert result["status"] == "aborted_tripwire"
+    assert result["tripwire"]["surface"] == "tool_output"
+    assert result["tripwire"]["tool_name"] == "run_tests"
+    assert "tests passed" not in result["reason"]
+    assert len(result["receipt_ids"]) == 1
+    assert len(driver.contexts["director"]) == 1
+
+
 def test_host_subprocess_driver_scrubs_credentials_by_default(monkeypatch) -> None:
     import glovebox.runtime_loop as runtime_loop
 
     credential_keys = HostSubprocessDriver._CREDENTIAL_ENV_VARS
+    assert {"SSH_AUTH_SOCK", "GITHUB_TOKEN", "GH_TOKEN"} <= set(credential_keys)
     for key in credential_keys:
         monkeypatch.setenv(key, "sensitive-value")
     monkeypatch.setenv("GLOVEBOX_NORMAL_SETTING", "preserved")

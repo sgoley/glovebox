@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import importlib.metadata
 import json
+import platform
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -41,6 +43,9 @@ def _fingerprint(data: Mapping[str, Any]) -> str:
 def _signature_payload(value: ExecutionReceipt | ChangeBundle) -> bytes:
     data = asdict(value)
     data.pop("signature", None)
+    # Bundles signed before runtime_attestation existed deserialize to an empty mapping.
+    if data.get("runtime_attestation") == {}:
+        data.pop("runtime_attestation")
     return _canonical_bytes(data)
 
 
@@ -156,6 +161,7 @@ class ChangeBundle:
     signature_alg: str | None = None
     signature: str | None = None
     key_id: str | None = None
+    runtime_attestation: dict[str, Any] = field(default_factory=dict)
 
     def write(self, path: str | Path) -> Path:
         destination = Path(path)
@@ -178,6 +184,51 @@ class ChangeBundle:
             for item in data.get("receipts", [])
         ]
         return cls(**data)
+
+
+def collect_runtime_attestation(
+    *,
+    outer_sandbox: str | None = None,
+    outer_sandbox_version: str | None = None,
+    image_digest: str | None = None,
+    selftest_checks: Mapping[str, bool] | None = None,
+) -> dict[str, Any]:
+    """Collect runtime facts for inclusion in a signed change bundle."""
+    attestation: dict[str, Any] = {
+        "python_version": platform.python_version(),
+        "platform": platform.platform(),
+    }
+    try:
+        attestation["glovebox_version"] = importlib.metadata.version("glovebox")
+    except importlib.metadata.PackageNotFoundError:
+        attestation["glovebox_version"] = "unknown"
+    if outer_sandbox is not None:
+        attestation["outer_sandbox"] = outer_sandbox
+    if outer_sandbox_version is not None:
+        attestation["outer_sandbox_version"] = outer_sandbox_version
+    if image_digest is not None:
+        attestation["image_digest"] = image_digest
+    if selftest_checks is not None:
+        attestation["selftest_checks"] = {
+            str(name): bool(passed) for name, passed in selftest_checks.items()
+        }
+    return attestation
+
+
+def _parse_semver(version: str) -> tuple[int, ...]:
+    text = version.strip()
+    if text.startswith(("v", "V")):
+        text = text[1:]
+    text = text.split("-", 1)[0].split("+", 1)[0]
+    if not text:
+        raise ValueError(f"Version is empty: {version!r}")
+    segments = text.split(".")
+    if any(
+        not segment or any(not "0" <= character <= "9" for character in segment)
+        for segment in segments
+    ):
+        raise ValueError(f"Version is not numeric semver: {version!r}")
+    return tuple(int(segment) for segment in segments)
 
 
 @dataclass
@@ -244,10 +295,13 @@ def verify_bundle(
     expected_tree_sha: str | None = None,
     expected_commit_sha: str | None = None,
     expected_baseline_sha: str | None = None,
+    min_outer_sandbox_version: str | None = None,
+    required_image_digest: str | None = None,
+    required_selftest_checks: list[str] | None = None,
     required_gates: list[str] | None = None,
     allow_unsigned: bool = False,
 ) -> GateVerdict:
-    """Verify signatures, receipt fingerprints, Git binding, and required gates.
+    """Verify signatures, fingerprints, Git binding, attestation, and required gates.
 
     A verifier callback receives canonical signed bytes, signature, algorithm, and
     key ID. This keeps alternate signature schemes (such as Ed25519) dependency-free.
@@ -337,6 +391,62 @@ def verify_bundle(
             and receipt.baseline_sha != bundle.baseline_sha
         ):
             errors.append(f"Receipt {receipt.receipt_id} baseline does not match its bundle")
+
+    attestation = bundle.runtime_attestation
+    if not isinstance(attestation, Mapping):
+        attestation = {}
+
+    if min_outer_sandbox_version is not None:
+        actual_version = attestation.get("outer_sandbox_version")
+        try:
+            minimum_version = _parse_semver(min_outer_sandbox_version)
+        except ValueError:
+            errors.append(
+                "Required minimum outer sandbox version "
+                f"{min_outer_sandbox_version!r} is not parseable"
+            )
+        else:
+            if not isinstance(actual_version, str) or not actual_version.strip():
+                errors.append(
+                    "Outer sandbox version is missing from runtime attestation; "
+                    f"required minimum is {min_outer_sandbox_version}"
+                )
+            else:
+                try:
+                    parsed_actual_version = _parse_semver(actual_version)
+                except ValueError:
+                    errors.append(
+                        f"Outer sandbox version {actual_version!r} is not parseable; "
+                        f"required minimum is {min_outer_sandbox_version}"
+                    )
+                else:
+                    if parsed_actual_version < minimum_version:
+                        errors.append(
+                            f"Outer sandbox version {actual_version} is below required minimum "
+                            f"{min_outer_sandbox_version}"
+                        )
+
+    if required_image_digest is not None:
+        actual_digest = attestation.get("image_digest")
+        if actual_digest != required_image_digest:
+            errors.append(
+                "Runtime attestation image_digest mismatch: "
+                f"expected {required_image_digest}, got {actual_digest}"
+            )
+
+    if required_selftest_checks is not None:
+        selftest_checks = attestation.get("selftest_checks")
+        if isinstance(selftest_checks, Mapping):
+            incomplete_checks = [
+                name for name in required_selftest_checks if selftest_checks.get(name) is not True
+            ]
+        else:
+            incomplete_checks = list(required_selftest_checks)
+        if incomplete_checks:
+            errors.append(
+                "Runtime attestation selftest_checks missing or failed: "
+                + ", ".join(incomplete_checks)
+            )
 
     gate_verdict = ReceiptGate.prove_completion(required_gates or [], bundle.receipts)
     missing = gate_verdict.missing_gates

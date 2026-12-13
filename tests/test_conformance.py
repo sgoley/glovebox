@@ -468,3 +468,56 @@ def test_cloud_substrate_env_validation_is_actionable(
 def test_unknown_substrate_has_clear_error() -> None:
     with pytest.raises(ValueError, match="Unknown conformance substrate"):
         get_substrate("not-a-substrate")
+
+
+@pytest.mark.parametrize(
+    ("returncode", "no_network_egress", "credential_files", "expected_passed"),
+    [
+        (0, True, True, True),
+        (0, False, True, False),
+        (0, True, False, False),
+        (1, True, True, False),
+    ],
+)
+def test_container_selftest_verifies_no_network_egress_mocked_docker(
+    tmp_path: Path,
+    monkeypatch,
+    returncode: int,
+    no_network_egress: bool,
+    credential_files: bool,
+    expected_passed: bool,
+) -> None:
+    substrate = get_substrate("duckdb-local", root_dir=tmp_path / "conformance")
+    monkeypatch.setattr(conformance_probes.shutil, "which", lambda name: "/usr/bin/docker")
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        stdout = json.dumps(
+            {
+                "passed": returncode == 0,
+                "checks": {
+                    "no_network_egress": no_network_egress,
+                    "credential_files": credential_files,
+                },
+            }
+        )
+        return subprocess.CompletedProcess(command, returncode, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(conformance_probes.subprocess, "run", fake_run)
+    result = conformance_probes.run_container_selftest_verifies_no_network_egress(
+        substrate, "network_probe", "glovebox:core"
+    )
+
+    assert result.name == "container_selftest_verifies_no_network_egress"
+    assert result.passed is expected_passed
+    command = captured["command"]
+    assert "--network" in command and "none" in command
+    selftest_index = command.index("selftest")
+    assert command[selftest_index : selftest_index + 5] == [
+        "selftest",
+        "--require-non-root",
+        "--require-clean-home",
+        "--require-no-network",
+        "--json",
+    ]

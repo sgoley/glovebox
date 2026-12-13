@@ -7,6 +7,7 @@ import json
 import re
 import uuid
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,6 +26,7 @@ from glovebox.protocols.tooling import (
     ToolResult,
 )
 from glovebox.receipts import ExecutionReceipt, sign_receipt
+from glovebox.tripwires import TripwireEvent, TripwireGuard, TripwireTriggeredError
 
 _QUERY_TOOLS = frozenset({"bounded_readonly_query", "preview_sample"})
 _RECEIPT_TOOLS = frozenset({"run_transform", "run_tests", "diff_schema", "diff_data", "lint_sql"})
@@ -98,6 +100,7 @@ class HostBroker:
         signing_key: str | bytes | None = None,
         engine_adapter: Any | None = None,
         handlers: Mapping[str, Callable[..., Any]] | None = None,
+        on_tripwire: Callable[[TripwireEvent], None] | None = None,
     ) -> None:
         self.manifest = manifest
         self.profile_name = (
@@ -118,6 +121,7 @@ class HostBroker:
         self.receipts: list[ExecutionReceipt] = []
         self.receipt_paths: list[Path] = []
         self.envelope = DataEnvelope()
+        self._on_tripwire = on_tripwire
 
         policy = manifest.effective_tool_policy.model_copy(
             update={
@@ -126,6 +130,7 @@ class HostBroker:
                 "receipts_dir": str(self.artifacts_dir / "receipts"),
             }
         )
+        self.tripwire_guard = TripwireGuard(policy.tripwires)
         self.fail_loop_guard = FailLoopGuard(policy.fail_loop_threshold)
         self.anti_poll_guard = AntiPollGuard(policy.anti_poll_threshold)
         self.registry = ToolRegistry(
@@ -288,14 +293,24 @@ class HostBroker:
         bytes_estimate: int = 0,
     ) -> dict[str, Any]:
         """Call one governed tool after role and budget preflight checks."""
+        try:
+            self.tripwire_guard.assert_unlocked()
+        except TripwireTriggeredError as exc:
+            self._handle_tripwire(exc, tool_name, arguments)
+            raise
+        if not isinstance(arguments, dict):
+            raise TypeError("tool arguments must be an object")
+        try:
+            self.tripwire_guard.inspect(arguments, surface="tool_arguments", tool_name=tool_name)
+        except TripwireTriggeredError as exc:
+            self._handle_tripwire(exc, tool_name, arguments)
+            raise
         if tool_name not in self._role_tools(role):
             raise ToolPolicyViolationError(
                 f"Tool {tool_name!r} is not allowed for role {role or 'unspecified'}"
             )
         if tool_name not in _STANDARD_TOOLS:
             raise ToolPolicyViolationError(f"Tool is not registered: {tool_name}")
-        if not isinstance(arguments, dict):
-            raise TypeError("tool arguments must be an object")
         estimate = max(0, int(bytes_estimate or arguments.get("bytes_estimate", 0) or 0))
         is_query = tool_name in _QUERY_TOOLS
         if is_query:
@@ -329,6 +344,15 @@ class HostBroker:
         except FailLoopError as exc:
             self._audit_failure(invocation, str(exc))
             raise
+        try:
+            self.tripwire_guard.inspect(
+                {"output": result.output, "error": result.error},
+                surface="tool_output",
+                tool_name=tool_name,
+            )
+        except TripwireTriggeredError as exc:
+            self._handle_tripwire(exc, tool_name, arguments)
+            raise
         actual = self._billed_bytes(result.metadata)
         if is_query and actual > estimate:
             delta = actual - estimate
@@ -351,6 +375,84 @@ class HostBroker:
             "metadata": result.metadata,
         }
 
+    def _handle_tripwire(
+        self,
+        exc: TripwireTriggeredError,
+        tool_name: str,
+        arguments: Mapping[str, Any],
+    ) -> None:
+        invocation = ToolInvocation(tool_name, dict(arguments))
+        self._audit_failure(invocation, str(exc))
+        self._write_tripwire_receipt(tool_name, arguments, exc)
+        if self._on_tripwire is not None:
+            with suppress(Exception):
+                self._on_tripwire(exc.event)
+        policy = self.policy
+        if (
+            policy.tripwires
+            and policy.tripwires.teardown_on_trigger
+            and self.engine_adapter is not None
+        ):
+            with suppress(Exception):
+                teardown = getattr(self.engine_adapter, "teardown", None)
+                if callable(teardown):
+                    teardown()
+
+    def _write_tripwire_receipt(
+        self,
+        tool_name: str,
+        arguments: Mapping[str, Any],
+        exc: TripwireTriggeredError,
+    ) -> ExecutionReceipt:
+        receipt_run_id = re.sub(r"[^A-Za-z0-9_-]+", "-", self.run_id).strip("-_")[:64]
+        receipt_run_id = receipt_run_id or "run"
+        target_assets = arguments.get("target_assets", [])
+        receipt = ExecutionReceipt(
+            receipt_id=f"{receipt_run_id}-tripwire-{uuid.uuid4().hex[:12]}",
+            invocation_id=uuid.uuid4().hex,
+            tool_name=tool_name,
+            gate_type="security-tripwire",
+            status="failed",
+            target_assets=[str(item) for item in target_assets]
+            if isinstance(target_assets, list)
+            else [],
+            summary=str(exc)[:1000],
+            metrics={
+                "surface": exc.event.surface,
+                "trigger_kind": exc.event.trigger_kind,
+                "fingerprint": exc.event.fingerprint,
+                "query_count": self.query_count,
+                "total_bytes_billed": self.total_bytes_billed,
+            },
+            timestamp_utc=datetime.now(UTC).isoformat(),
+        )
+        if self.signing_key is not None:
+            sign_receipt(receipt, self.signing_key)
+        path = receipt.write(self.artifacts_dir / "receipts")
+        self.receipts.append(receipt)
+        self.receipt_paths.append(path)
+        return receipt
+
+    def _redact_honeytokens(self, value: Any) -> Any:
+        config = self.policy.tripwires
+        tokens = [token for token in (config.honeytokens if config else []) if token]
+        if not tokens:
+            return value
+        if isinstance(value, str):
+            for token in tokens:
+                value = value.replace(token, "[redacted-honeytoken]")
+            return value
+        if isinstance(value, bytes):
+            return self._redact_honeytokens(value.decode("utf-8", errors="replace"))
+        if isinstance(value, Mapping):
+            return {
+                self._redact_honeytokens(key): self._redact_honeytokens(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, (list, tuple, set)):
+            return [self._redact_honeytokens(item) for item in value]
+        return value
+
     def _audit_failure(self, invocation: ToolInvocation, error: str) -> None:
         path = self.registry.audit_log_path
         try:
@@ -361,7 +463,7 @@ class HostBroker:
                         {
                             "at": datetime.now(UTC).isoformat(),
                             "tool": invocation.name,
-                            "arguments": invocation.arguments,
+                            "arguments": self._redact_honeytokens(invocation.arguments),
                             "sql": None,
                             "success": False,
                             "error": error,

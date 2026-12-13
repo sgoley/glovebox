@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 
 from glovebox.receipts import (
     ChangeBundle,
     ExecutionReceipt,
     ReceiptGate,
+    collect_runtime_attestation,
     sign_bundle,
     sign_receipt,
     verify_bundle,
@@ -46,6 +49,30 @@ def bundle() -> ChangeBundle:
     )
 
 
+def attested_bundle(
+    *,
+    outer_sandbox_version: str | None = "0.51.0",
+    selftest_checks: dict[str, bool] | None = None,
+) -> ChangeBundle:
+    checks = selftest_checks
+    if checks is None:
+        checks = {
+            "duckdb_lockdown": True,
+            "credential_environment": True,
+            "credential_files": True,
+            "no_network_egress": True,
+        }
+    signed = bundle()
+    signed.runtime_attestation = collect_runtime_attestation(
+        outer_sandbox="test-outer-sandbox",
+        outer_sandbox_version=outer_sandbox_version,
+        image_digest="sha256:attested-image",
+        selftest_checks=checks,
+    )
+    sign_bundle(signed, "secret")
+    return signed
+
+
 def test_legacy_receipt_construction_and_receipt_gate_remain_compatible() -> None:
     old_style = ExecutionReceipt("id", "invocation", "tool", "unit", "passed")
     assert old_style.valid_fingerprint()
@@ -74,6 +101,122 @@ def test_hmac_receipt_and_bundle_round_trip(tmp_path) -> None:
     loaded = ChangeBundle.load(destination)
     assert loaded.receipts[0].receipt_id == "r-1"
     assert verify_bundle(loaded, secret_key=b"test secret", required_gates=["unit"]).passed
+
+
+def test_collect_runtime_attestation_populates_runtime_facts() -> None:
+    attestation = collect_runtime_attestation(
+        outer_sandbox="test-outer-sandbox",
+        outer_sandbox_version="0.51.0",
+        image_digest="sha256:attested-image",
+        selftest_checks={"duckdb_lockdown": True, "no_network_egress": False},
+    )
+
+    assert attestation["outer_sandbox"] == "test-outer-sandbox"
+    assert attestation["outer_sandbox_version"] == "0.51.0"
+    assert attestation["image_digest"] == "sha256:attested-image"
+    assert attestation["selftest_checks"] == {
+        "duckdb_lockdown": True,
+        "no_network_egress": False,
+    }
+    assert attestation["python_version"]
+    assert attestation["platform"]
+    assert attestation["glovebox_version"]
+
+
+def test_verify_bundle_enforces_minimum_outer_sandbox_version() -> None:
+    for version in ("0.51.0", "v0.52.1"):
+        verdict = verify_bundle(
+            attested_bundle(outer_sandbox_version=version),
+            secret_key="secret",
+            min_outer_sandbox_version="0.51.0",
+        )
+        assert verdict.passed
+
+    below = verify_bundle(
+        attested_bundle(outer_sandbox_version="0.50.9"),
+        secret_key="secret",
+        min_outer_sandbox_version="0.51.0",
+    )
+    assert not below.passed
+    assert any("below required minimum" in error for error in below.errors)
+
+    missing = verify_bundle(
+        attested_bundle(outer_sandbox_version=None),
+        secret_key="secret",
+        min_outer_sandbox_version="0.51.0",
+    )
+    assert not missing.passed
+    assert any("Outer sandbox version is missing" in error for error in missing.errors)
+
+
+def test_verify_bundle_enforces_image_digest_and_selftest_checks() -> None:
+    required_checks = [
+        "duckdb_lockdown",
+        "credential_environment",
+        "credential_files",
+        "no_network_egress",
+    ]
+    passing = verify_bundle(
+        attested_bundle(),
+        secret_key="secret",
+        required_image_digest="sha256:attested-image",
+        required_selftest_checks=required_checks,
+    )
+    assert passing.passed
+
+    wrong_digest = verify_bundle(
+        attested_bundle(),
+        secret_key="secret",
+        required_image_digest="sha256:other-image",
+    )
+    assert not wrong_digest.passed
+    assert any("image_digest mismatch" in error for error in wrong_digest.errors)
+
+    incomplete = attested_bundle(
+        selftest_checks={"duckdb_lockdown": True, "credential_environment": False}
+    )
+    failed_checks = verify_bundle(
+        incomplete,
+        secret_key="secret",
+        required_selftest_checks=required_checks,
+    )
+    assert not failed_checks.passed
+    assert any("credential_environment" in error for error in failed_checks.errors)
+    assert any("credential_files" in error for error in failed_checks.errors)
+    assert any("no_network_egress" in error for error in failed_checks.errors)
+
+
+def test_tampering_runtime_attestation_invalidates_bundle_signature() -> None:
+    signed = attested_bundle()
+    signed.runtime_attestation["outer_sandbox_version"] = "9.9.9"
+
+    verdict = verify_bundle(
+        signed,
+        secret_key="secret",
+        min_outer_sandbox_version="0.51.0",
+    )
+
+    assert not verdict.passed
+    assert "<bundle>" in verdict.tampered_receipts
+    assert any("signature" in error.lower() for error in verdict.errors)
+
+
+def test_legacy_bundle_without_runtime_attestation_still_verifies(tmp_path) -> None:
+    signed = bundle()
+    sign_bundle(signed, "secret")
+    payload = json.loads(signed.write(tmp_path / "bundle.json").read_text())
+    payload.pop("runtime_attestation")
+    legacy_payload = {key: value for key, value in payload.items() if key != "signature"}
+    payload["signature"] = hmac.new(
+        b"secret",
+        json.dumps(legacy_payload, sort_keys=True, separators=(",", ":")).encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+    loaded = ChangeBundle.from_dict(payload)
+
+    assert loaded.runtime_attestation == {}
+    assert verify_bundle(loaded, secret_key="secret", required_gates=["unit"]).passed
 
 
 def test_verify_bundle_rejects_tampered_receipt_and_unsigned_bundle() -> None:

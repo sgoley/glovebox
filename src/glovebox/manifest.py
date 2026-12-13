@@ -341,6 +341,25 @@ class SeverityPolicyConfig(GloveboxModel):
     fail_on_warn: bool = Field(default=False, alias="failOnWarn")
 
 
+class TripwireConfig(GloveboxModel):
+    enabled: bool = True
+    honeytokens: list[str] = Field(default_factory=list)
+    forbidden_patterns: list[str] = Field(default_factory=list, alias="forbiddenPatterns")
+    abort_on_trigger: bool = Field(default=True, alias="abortOnTrigger")
+    teardown_on_trigger: bool = Field(default=True, alias="teardownOnTrigger")
+
+    @model_validator(mode="after")
+    def validate_rules(self) -> TripwireConfig:
+        if any(not token for token in self.honeytokens):
+            raise ValueError("honeytokens must be non-empty strings")
+        for pattern in self.forbidden_patterns:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"invalid forbiddenPatterns regex: {pattern!r}") from exc
+        return self
+
+
 class ToolPolicy(GloveboxModel):
     mode: Literal["governed-tools-only", "bounded-sql", "unrestricted-dev"] = "governed-tools-only"
     allow_raw_sql: bool = Field(default=False, alias="allowRawSql")
@@ -362,6 +381,7 @@ class ToolPolicy(GloveboxModel):
     )
     receipts_dir: str = Field(default="/artifacts/receipts", alias="receiptsDir")
     audit_log_path: str = Field(default="/artifacts/tool-audit.jsonl", alias="auditLogPath")
+    tripwires: TripwireConfig | None = None
 
     @model_validator(mode="after")
     def governed_mode_forbids_raw_sql(self) -> ToolPolicy:

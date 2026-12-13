@@ -249,6 +249,9 @@ def test_selftest_clean_home_environment_and_sandbox_switches(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("GLOVEBOX_SELFTEST_CLEAN_HOME", "1")
     monkeypatch.delenv("GLOVEBOX_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
 
     import glovebox.cli as cli
 
@@ -518,3 +521,177 @@ def test_cli_host_executor_refuses_sandbox_container(
         monkeypatch.setenv("GLOVEBOX_HOST_EXECUTOR", "true")
     assert main(invocation) == 1
     assert "Refusing --host-executor" in capsys.readouterr().err
+
+
+def clear_selftest_environment(monkeypatch) -> None:
+    import glovebox.cli as cli
+
+    for key in (*cli.FORBIDDEN_CREDENTIAL_ENV_VARS, *cli.FORBIDDEN_SANDBOX_ENV_VARS):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv("GLOVEBOX_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("GLOVEBOX_SELFTEST_CLEAN_HOME", raising=False)
+    monkeypatch.setattr(cli, "is_sandbox_container", lambda: False)
+
+
+def selftest_json(capsys) -> dict:
+    return __import__("json").loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("env_key", ["SSH_AUTH_SOCK", "GITHUB_TOKEN"])
+def test_selftest_clean_home_rejects_sandbox_credential_environment(
+    tmp_path: Path, monkeypatch, capsys, env_key: str
+) -> None:
+    clear_selftest_environment(monkeypatch)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv(env_key, "present")
+
+    assert main(["selftest", "--require-clean-home", "--json"]) == 1
+    assert selftest_json(capsys)["checks"]["credential_environment"] is False
+
+
+def test_selftest_clean_home_rejects_ssh_private_key(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    clear_selftest_environment(monkeypatch)
+    ssh_dir = tmp_path / "home" / ".ssh"
+    ssh_dir.mkdir(parents=True)
+    (ssh_dir / "id_ed25519").write_text("fake private key", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+    assert main(["selftest", "--require-clean-home", "--json"]) == 1
+    assert selftest_json(capsys)["checks"]["credential_files"] is False
+
+
+def test_selftest_normal_host_ignores_ssh_auth_sock(monkeypatch, capsys) -> None:
+    clear_selftest_environment(monkeypatch)
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+
+    assert main(["selftest", "--json"]) == 0
+    result = selftest_json(capsys)
+    assert result["checks"]["credential_environment"] is True
+    assert "credential_files" not in result["checks"]
+
+
+class FakeUdpSocket:
+    def __init__(self, fail: bool) -> None:
+        self.fail = fail
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args) -> None:
+        return None
+
+    def settimeout(self, _timeout: float) -> None:
+        return None
+
+    def connect(self, _address) -> None:
+        if self.fail:
+            raise OSError("network unreachable")
+
+    def send(self, _payload: bytes) -> int:
+        if self.fail:
+            raise OSError("network unreachable")
+        return 1
+
+
+class FakeTcpConnection:
+    def close(self) -> None:
+        return None
+
+
+def patch_network(monkeypatch, *, dns_fail: bool, tcp_fail: bool, udp_fail: bool) -> None:
+    import glovebox.cli as cli
+
+    def getaddrinfo(*_args):
+        if dns_fail:
+            raise OSError("dns blocked")
+        return [(2, 1, 6, "", ("93.184.216.34", 443))]
+
+    def create_connection(*_args, **_kwargs):
+        if tcp_fail:
+            raise OSError("tcp blocked")
+        return FakeTcpConnection()
+
+    monkeypatch.setattr(cli.socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(cli.socket, "create_connection", create_connection)
+    monkeypatch.setattr(
+        cli.socket,
+        "socket",
+        lambda *_args: FakeUdpSocket(udp_fail),
+    )
+
+
+def test_selftest_require_no_network_passes_when_dns_tcp_udp_fail(
+    monkeypatch, capsys
+) -> None:
+    clear_selftest_environment(monkeypatch)
+    patch_network(monkeypatch, dns_fail=True, tcp_fail=True, udp_fail=True)
+
+    assert main(["selftest", "--require-no-network", "--json"]) == 0
+    assert selftest_json(capsys)["checks"]["no_network_egress"] is True
+
+
+@pytest.mark.parametrize(
+    ("dns_fail", "tcp_fail", "udp_fail"),
+    [
+        (False, True, True),
+        (True, False, True),
+        (True, True, False),
+    ],
+)
+def test_selftest_require_no_network_fails_when_any_egress_succeeds(
+    monkeypatch, capsys, dns_fail: bool, tcp_fail: bool, udp_fail: bool
+) -> None:
+    clear_selftest_environment(monkeypatch)
+    patch_network(monkeypatch, dns_fail=dns_fail, tcp_fail=tcp_fail, udp_fail=udp_fail)
+
+    assert main(["selftest", "--require-no-network", "--json"]) == 1
+    assert selftest_json(capsys)["checks"]["no_network_egress"] is False
+
+
+def run_hardened_selftest(tmp_path: Path, monkeypatch, capsys, content: str | None) -> dict:
+    import glovebox.cli as cli
+
+    clear_selftest_environment(monkeypatch)
+    status = tmp_path / "status"
+    if content is not None:
+        status.write_text(content, encoding="utf-8")
+    real_check = cli._check_hardened_proc
+    monkeypatch.setattr(cli, "_check_hardened_proc", lambda: real_check(status))
+
+    exit_code = main(["selftest", "--require-hardened-proc", "--json"])
+    result = selftest_json(capsys)
+    result["exit_code"] = exit_code
+    return result
+
+
+def test_selftest_require_hardened_proc_passes_on_hardened_linux_status(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    result = run_hardened_selftest(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        "Name:\tglovebox\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n",
+    )
+    assert result["exit_code"] == 0
+    assert result["checks"]["hardened_proc"] is True
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "NoNewPrivs:\t0\nCapEff:\t0000000000000000\n",
+        "NoNewPrivs:\t1\nCapEff:\t0000000000000001\n",
+        None,
+    ],
+)
+def test_selftest_require_hardened_proc_fails_when_unhardened_or_missing(
+    tmp_path: Path, monkeypatch, capsys, content: str | None
+) -> None:
+    result = run_hardened_selftest(tmp_path, monkeypatch, capsys, content)
+    assert result["exit_code"] == 1
+    assert result["checks"]["hardened_proc"] is False

@@ -337,3 +337,37 @@ def test_broker_with_bound_bigquery_adapter_enforces_cumulative_billed_bytes(
     with pytest.raises(BrokerBudgetError, match="actual bytes billed"):
         broker.call_tool("bounded_readonly_query", {"sql": "SELECT 2"})
     assert broker.total_bytes_billed == 120
+
+
+def test_mcp_tripwire_error_blocks_dispatch_without_echoing_honeytoken(tmp_path: Path) -> None:
+    canary = "CANARY_TOKEN_123"
+    data = manifest_data()
+    data["toolPolicy"]["tripwires"] = {"honeytokens": [canary]}
+    adapter = FakeAdapter()
+    broker = HostBroker(
+        GloveboxManifest.model_validate(data),
+        workspace_dir=tmp_path / "workspace",
+        fixtures_dir=tmp_path / "fixtures",
+        artifacts_dir=tmp_path / "artifacts",
+        engine_adapter=adapter,
+        signing_key="test-secret",
+    )
+
+    response = GloveboxMcpServer(broker).handle_request(
+        request(
+            "tools/call",
+            1,
+            {
+                "name": "bounded_readonly_query",
+                "arguments": {"sql": f"SELECT '{canary}'"},
+            },
+        )
+    )
+
+    assert response is not None
+    assert response["result"]["isError"] is True
+    text = response["result"]["content"][0]["text"]
+    assert "Runtime tripwire triggered" in text
+    assert canary not in text
+    assert adapter.queries == []
+    assert broker.receipts[-1].gate_type == "security-tripwire"
