@@ -292,6 +292,110 @@ def test_verify_markdown_writes_bundle_and_receipts(tmp_path: Path, capsys) -> N
     assert (artifacts / "receipts" / "bundle.json").is_file()
 
 
+def test_verify_auto_attaches_v04_settlement_fields_and_passes_strict_verify_bundle(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import subprocess
+    from datetime import UTC, datetime
+
+    from glovebox.audit_chain import append_chained_audit_entry
+    from glovebox.collectors import build_snapshot_attestation, write_snapshot_attestation
+    from glovebox.manifest import UpstreamSnapshot
+    from glovebox.protocols.snapshot import SnapshotArtifact
+    from glovebox.receipts import verify_bundle
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    (repo / "models").mkdir()
+    (repo / "models" / "orders.sql").write_text("select 1\n", encoding="utf-8")
+    manifest = write_manifest(
+        repo / "glovebox.yaml",
+        {**manifest_data(), "verify": []},
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+    (repo / "models" / "orders.sql").write_text("select 2\n", encoding="utf-8")
+
+    artifacts = tmp_path / "artifacts"
+    audit_log = artifacts / "tool-audit.jsonl"
+    append_chained_audit_entry(audit_log, {"tool": "run_transform", "ok": True})
+
+    fixtures = tmp_path / "fixtures"
+    snap_dir = fixtures / "snapshots" / "dbt"
+    snap_dir.mkdir(parents=True)
+    manifest_json = snap_dir / "manifest.json"
+    manifest_json.write_text('{"nodes":{}}', encoding="utf-8")
+    snap = UpstreamSnapshot.model_validate(
+        {
+            "id": "dbt-master-baseline",
+            "source": "dbt-artifacts",
+            "mountPath": "/fixtures/snapshots/dbt",
+            "maxStalenessSeconds": 3600,
+        }
+    )
+    att = build_snapshot_attestation(
+        snap,
+        [
+            SnapshotArtifact(
+                snapshot_id="dbt-master-baseline",
+                source="dbt-artifacts",
+                path=manifest_json,
+                collected_at=datetime.now(UTC),
+                metadata={},
+            )
+        ],
+    )
+    write_snapshot_attestation(snap_dir, att)
+
+    monkeypatch.setenv("TEST_GB_KEY", "super-secret-key")
+    rc = main(
+        [
+            "verify",
+            str(manifest),
+            "--workspace",
+            str(repo),
+            "--fixtures",
+            str(fixtures),
+            "--artifacts",
+            str(artifacts),
+            "--sign-key-env",
+            "TEST_GB_KEY",
+            "--attest-runtime",
+            "--outer-sandbox",
+            "docker",
+            "--outer-sandbox-version",
+            "0.52.0",
+            "--image-digest",
+            "sha256:abc123",
+            "--emit-patch",
+            "--emit-check",
+        ]
+    )
+    assert rc == 0
+    capsys.readouterr()
+
+    bundle_path = artifacts / "receipts" / "bundle.json"
+    patch_path = artifacts / "change.patch"
+    verdict = verify_bundle(
+        bundle_path,
+        secret_key="super-secret-key",
+        min_outer_sandbox_version="0.51.0",
+        required_image_digest="sha256:abc123",
+        patch_path=patch_path,
+        writable_paths=["models/**"],
+        enforce_patch_airlock=True,
+        audit_log_path=audit_log,
+        require_audit_chain=True,
+        max_snapshot_age_seconds=3600,
+        require_snapshot_attestations=True,
+        snapshot_base_dir=snap_dir,
+    )
+    assert verdict.passed, verdict.errors
+
+
 def test_lock_check_uses_manifest_files_and_cli_overrides(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:

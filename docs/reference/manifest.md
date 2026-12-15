@@ -233,7 +233,7 @@ The SQLMesh gates are engine-specific evidence producers:
 | `sqlmesh-test` | Executes SQLMesh unit tests for the selected project or model slice. |
 | `sqlmesh-audit` | Evaluates SQLMesh model audits that gate release evidence after a plan is applied. |
 
-The current CLI's `verify` command is a placeholder. Gate definitions are accepted as configuration, but execution and receipt production require a host verifier integration.
+Use `glovebox verify PATH --workspace . --artifacts .glovebox/artifacts --sign-key-env GLOVEBOX_RECEIPT_HMAC_KEY` to execute configured gates and emit a signed `ChangeBundle` (automatically binding `changed_paths`, hash-chained `tool-audit.jsonl` root, discovered snapshot attestations, and optional runtime attestation).
 
 ## `extends` inheritance
 

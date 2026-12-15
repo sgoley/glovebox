@@ -19,6 +19,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
+from glovebox.audit_chain import read_audit_chain_head
 from glovebox.lockcheck import run_lock_check
 from glovebox.manifest import GloveboxManifest, Profile, TransformConfig, VerifyGate
 from glovebox.protocols.verifier import VerificationResult, VerificationStatus
@@ -1025,6 +1026,10 @@ def run_verification_suite(
     vars_changed: bool = False,
     dbt_version_changed: bool = False,
     missing_baseline_coverage: list[str] | None = None,
+    runtime_attestation: Mapping[str, Any] | None = None,
+    audit_log_path: str | Path | None = None,
+    snapshot_attestations: Sequence[Mapping[str, Any]] | None = None,
+    changed_paths: Sequence[str] | None = None,
 ) -> tuple[ChangeBundle, list[VerificationResult]]:
     """Run all manifest gates and produce their machine-bound change bundle."""
     root = Path(workspace_dir).expanduser().resolve()
@@ -1136,6 +1141,21 @@ def run_verification_suite(
         receipts.append(receipt)
         details["receipt"] = asdict(receipt)
         results[-1] = VerificationResult(result.gate, result.status, result.message, details)
+    resolved_changed_paths = sorted(
+        {
+            str(path).strip()
+            for path in (changed_paths if changed_paths is not None else changed)
+            if str(path).strip()
+        }
+    )
+    audit_chain_root: str | None = None
+    audit_entry_count = 0
+    if audit_log_path is not None:
+        audit_chain_root, audit_entry_count = read_audit_chain_head(audit_log_path)
+    attestation_payload = dict(runtime_attestation) if runtime_attestation is not None else {}
+    snapshot_payloads = (
+        [dict(item) for item in snapshot_attestations] if snapshot_attestations else []
+    )
     bundle = ChangeBundle(
         target_assets=list(dict.fromkeys(targets)),
         receipts=receipts,
@@ -1147,6 +1167,11 @@ def run_verification_suite(
         requires_full_reasons=reasons,
         node_results=all_nodes,  # type: ignore[arg-type]
         cost_summary=total_cost,
+        runtime_attestation=attestation_payload,
+        audit_chain_root=audit_chain_root,
+        audit_entry_count=audit_entry_count,
+        snapshot_attestations=snapshot_payloads,
+        changed_paths=resolved_changed_paths,
     )
     if signing_key is not None:
         sign_bundle(bundle, signing_key, key_id=key_id)

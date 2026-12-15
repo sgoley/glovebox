@@ -21,11 +21,13 @@ from glovebox.adapters import (
     get_engine_adapter,
     is_sandbox_container,
 )
+from glovebox.bridge import extract_patch_paths
 from glovebox.broker import HostBroker
 from glovebox.manifest import GloveboxManifest, Profile, load_manifest
 from glovebox.mcp_server import GloveboxMcpServer
 from glovebox.prompts import resolve_role_prompt
 from glovebox.protocols.engine import EngineAdapter
+from glovebox.receipts import collect_runtime_attestation
 from glovebox.runtime_loop import AgentLoopRunner, ClaudeAgentSDKDriver, HostSubprocessDriver
 from glovebox.sessions import SandboxCheckResult, SessionChainManager, SessionHandoff
 from glovebox.spcs import render_spcs_bundle
@@ -227,6 +229,20 @@ def _session_manager(
     return SessionChainManager(workspace, artifacts, manifest.sessions or SessionsConfig())
 
 
+def _discover_snapshot_attestations(fixtures_dir: Path | None) -> list[dict[str, object]]:
+    if fixtures_dir is None or not fixtures_dir.is_dir():
+        return []
+    found: list[dict[str, object]] = []
+    for path in sorted(fixtures_dir.rglob("snapshot-attestation.json")):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(payload, dict):
+            found.append(payload)
+    return found
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     try:
         manifest = _load(args.manifest)
@@ -240,42 +256,82 @@ def _cmd_verify(args: argparse.Namespace) -> int:
                 raise ValueError(
                     f"Signing key environment variable is not set: {args.sign_key_env}"
                 )
+
+        manager = (
+            _session_manager(manifest, workspace, artifacts)
+            if (args.emit_patch or args.emit_check)
+            else None
+        )
+        patch_path: Path | None = None
+        changed_paths: list[str] | None = None
+        if args.emit_patch and manager is not None:
+            patch_path = manager.emit_change_patch()
+            changed_paths = extract_patch_paths(patch_path.read_text(encoding="utf-8"))
+            print(f"change patch: {patch_path}", file=sys.stderr)
+
+        audit_log_path: Path | None = None
+        if getattr(args, "audit_log", None):
+            audit_log_path = Path(args.audit_log).expanduser().resolve()
+        else:
+            default_audit = artifacts / "tool-audit.jsonl"
+            if default_audit.is_file():
+                audit_log_path = default_audit
+
+        fixtures_dir = (
+            Path(args.fixtures).expanduser().resolve()
+            if getattr(args, "fixtures", None)
+            else None
+        )
+        snapshot_attestations = _discover_snapshot_attestations(fixtures_dir)
+
+        runtime_attestation: dict[str, object] | None = None
+        outer_sandbox = getattr(args, "outer_sandbox", None)
+        outer_sandbox_version = getattr(args, "outer_sandbox_version", None)
+        image_digest = getattr(args, "image_digest", None)
+        if (
+            getattr(args, "attest_runtime", False)
+            or outer_sandbox
+            or outer_sandbox_version
+            or image_digest
+        ):
+            runtime_attestation = collect_runtime_attestation(
+                outer_sandbox=outer_sandbox,
+                outer_sandbox_version=outer_sandbox_version,
+                image_digest=image_digest,
+            )
+
         bundle, results = run_verification_suite(
             manifest,
             profile=profile,
             workspace_dir=workspace,
             signing_key=signing_key,
+            runtime_attestation=runtime_attestation,
+            audit_log_path=audit_log_path,
+            snapshot_attestations=snapshot_attestations or None,
+            changed_paths=changed_paths,
         )
         receipts_dir = artifacts / "receipts"
         for receipt in bundle.receipts:
             receipt.write(receipts_dir)
         bundle.write(receipts_dir / "bundle.json")
-        if args.emit_patch or args.emit_check:
-            manager = _session_manager(manifest, workspace, artifacts)
-            patch_path = None
-            if args.emit_patch:
-                patch_path = manager.emit_change_patch()
-                print(f"change patch: {patch_path}", file=sys.stderr)
-            if args.emit_check:
-                check = SandboxCheckResult(
-                    patch_sha256=manager.patch_sha256 or "",
-                    verification_gate_results={
-                        result.gate: {
-                            "status": result.status.value,
-                            "message": result.message,
-                        }
-                        for result in results
-                    },
-                    receipt_ids=[receipt.receipt_id for receipt in bundle.receipts],
-                    passed=all(result.status.value == "passed" for result in results),
-                    summary="verification passed"
-                    if all(result.status.value == "passed" for result in results)
-                    else "verification failed",
-                )
-                check_path = manager.write_sandbox_check(check)
-                print(f"sandbox check: {check_path}", file=sys.stderr)
-            if patch_path is not None and not args.emit_check:
-                pass
+        if args.emit_check and manager is not None:
+            check = SandboxCheckResult(
+                patch_sha256=manager.patch_sha256 or "",
+                verification_gate_results={
+                    result.gate: {
+                        "status": result.status.value,
+                        "message": result.message,
+                    }
+                    for result in results
+                },
+                receipt_ids=[receipt.receipt_id for receipt in bundle.receipts],
+                passed=all(result.status.value == "passed" for result in results),
+                summary="verification passed"
+                if all(result.status.value == "passed" for result in results)
+                else "verification failed",
+            )
+            check_path = manager.write_sandbox_check(check)
+            print(f"sandbox check: {check_path}", file=sys.stderr)
         if args.format == "markdown":
             print(format_verify_markdown(bundle, results), end="")
         elif args.format == "json":
@@ -1124,8 +1180,16 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("--profile", help="Profile to use")
     verify.add_argument("--format", choices=("text", "json", "markdown"), default="text")
     verify.add_argument("--workspace", help="Workspace directory for commands and source files")
+    verify.add_argument("--fixtures", help="Read-only fixture directory for snapshot attestations")
     verify.add_argument("--artifacts", help="Artifact output directory")
+    verify.add_argument(
+        "--audit-log", help="Hash-chained tool-audit.jsonl path to commit into bundle"
+    )
     verify.add_argument("--sign-key-env", help="Environment variable containing an HMAC key")
+    verify.add_argument("--attest-runtime", action="store_true", help="Attach runtime attestation")
+    verify.add_argument("--outer-sandbox", help="Outer sandbox runtime name for attestation")
+    verify.add_argument("--outer-sandbox-version", help="Outer sandbox version for attestation")
+    verify.add_argument("--image-digest", help="Pinned container image digest for attestation")
     verify.add_argument("--emit-check", action="store_true", help="Write sandbox-check.json")
     verify.add_argument("--emit-patch", action="store_true", help="Write change.patch")
     verify.set_defaults(handler=_cmd_verify)
