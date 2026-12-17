@@ -29,6 +29,7 @@ SandboxRuntimeKind = Literal["docker", "podman", "apple-container"]
 DEFAULT_SANDBOX_IMAGE = "ghcr.io/sgoley/glovebox:core"
 CONTAINER_BROKER_SOCKET_PATH = "/run/glovebox/broker.sock"
 MAX_UNIX_SOCKET_PATH_BYTES = 103
+MAX_BROKER_REQUEST_BYTES = 1_048_576
 
 _ENV_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -42,10 +43,12 @@ FORBIDDEN_SANDBOX_ENV_EXACT: frozenset[str] = frozenset(
         "AWS_SESSION_TOKEN",
         "AWS_SHARED_CREDENTIALS_FILE",
         "CLOUDSDK_AUTH_ACCESS_TOKEN",
+        "DAGSTER_CLOUD_API_TOKEN",
         "DATABRICKS_CLIENT_SECRET",
         "DATABRICKS_TOKEN",
         "DBT_CLOUD_API_TOKEN",
         "DOCKER_HOST",
+        "GCP_TOKEN",
         "GEMINI_API_KEY",
         "GH_TOKEN",
         "GITHUB_TOKEN",
@@ -54,8 +57,11 @@ FORBIDDEN_SANDBOX_ENV_EXACT: frozenset[str] = frozenset(
         "GLOVEBOX_SIGNING_KEY",
         "GOOGLE_API_KEY",
         "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_ACCESS_TOKEN",
         "GOOGLE_OAUTH_ACCESS_TOKEN",
         "OPENAI_API_KEY",
+        "PGPASSWORD",
+        "PREFECT_API_KEY",
         "SNOWFLAKE_PASSWORD",
         "SNOWFLAKE_PRIVATE_KEY",
         "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE",
@@ -259,6 +265,8 @@ def build_container_command(
     if not config.allow_network:
         env["GLOVEBOX_SELFTEST_REQUIRE_NO_NETWORK"] = "1"
         env["GLOVEBOX_REQUIRE_NO_NETWORK"] = "1"
+    if normalized_runtime in {"docker", "podman"}:
+        env["GLOVEBOX_REQUIRE_HARDENED_PROC"] = "1"
     if config.fixtures_dir is not None:
         env["GLOVEBOX_REQUIRE_RO_FIXTURES"] = "1"
     if config.broker_socket_path is not None:
@@ -346,7 +354,24 @@ class HostBrokerBridge:
 
             class _RequestHandler(socketserver.StreamRequestHandler):
                 def handle(self) -> None:
-                    for raw in self.rfile:
+                    while True:
+                        raw = self.rfile.readline(MAX_BROKER_REQUEST_BYTES + 1)
+                        if not raw:
+                            break
+                        if len(raw) > MAX_BROKER_REQUEST_BYTES:
+                            response = {
+                                "id": None,
+                                "ok": False,
+                                "error": (
+                                    "Request exceeds maximum frame size of "
+                                    f"{MAX_BROKER_REQUEST_BYTES} bytes"
+                                ),
+                                "error_type": "ValueError",
+                            }
+                            encoded = json.dumps(response, sort_keys=True).encode("utf-8")
+                            self.wfile.write(encoded + b"\n")
+                            self.wfile.flush()
+                            break
                         if not raw.strip():
                             continue
                         response = bridge._handle_raw_line(raw)

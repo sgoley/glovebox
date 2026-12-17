@@ -138,6 +138,12 @@ def _check_declared_read_namespaces(
                     raise PermissionError(
                         f"ad-hoc query references undeclared namespace {qualified!r}"
                     )
+            elif db:
+                db_allowed = db in allowed or any(item.endswith(f".{db}") for item in allowed)
+                if not db_allowed:
+                    raise PermissionError(
+                        f"ad-hoc query references undeclared schema {table.db!r}"
+                    )
 
 
 class DatabricksExecutor:
@@ -363,13 +369,21 @@ class DatabricksExecutor:
         retain_hours: int,
         *,
         run_id: str | None = None,
+        allowed_prefix: str = "_sandbox_",
     ) -> dict[str, Any]:
         """Extend DBPROPERTIES TTL metadata and enable hold on a sandbox schema."""
+        if not _SWEEP_PREFIX.fullmatch(allowed_prefix):
+            raise ValueError(f"unsafe sandbox schema prefix: {allowed_prefix!r}")
         if retain_hours < 1:
             raise ValueError("retain_hours must be at least 1")
         if run_id is not None and (not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id)):
             raise ValueError(f"invalid run identifier: {run_id!r}")
         catalog, schema = self._split_schema(qualified_schema)
+        if not schema.startswith(allowed_prefix):
+            raise ValueError(
+                f"refusing to hold non-sandbox Databricks schema {catalog}.{schema!r}; "
+                f"expected prefix {allowed_prefix!r}"
+            )
         fqn = f"{catalog}.{schema}"
         expires_at = int(time.time()) + int(retain_hours) * 3600
 
@@ -645,7 +659,16 @@ class DatabricksEngineAdapter(CloudCarveOutAdapter):
         hours = retain_hours or self.retain_hours
         if hours is None or hours < 1:
             raise ValueError("retain_hours must be at least 1")
-        return self.executor.hold_ttl(self.qualified_schema, hours, run_id=self.run_id)
+        return self.executor.hold_ttl(
+            self.qualified_schema,
+            hours,
+            run_id=self.run_id,
+            allowed_prefix=self.orphan_prefix,
+        )
+
+    def hold(self, retain_hours: int | None = None) -> dict[str, Any]:
+        """Alias for hold_ttl matching BigQueryEngineAdapter and `glovebox hold`."""
+        return self.hold_ttl(retain_hours)
 
     def sweep_orphans(self, prefix: str, max_age_minutes: int) -> list[str]:
         self._validate_sweep_arguments(prefix, max_age_minutes)

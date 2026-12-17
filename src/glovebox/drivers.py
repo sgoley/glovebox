@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
@@ -34,6 +35,9 @@ def urllib_post_json(
     timeout_seconds: float,
 ) -> dict[str, Any]:
     """Send an HTTP POST JSON request via ``urllib.request`` and parse the JSON object."""
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    if scheme not in {"http", "https"}:
+        raise ValueError(f"Agent driver URL must use http or https scheme, got {scheme!r}")
     body = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     merged_headers = {
         "Accept": "application/json",

@@ -739,3 +739,98 @@ def test_run_with_driver_flag_uses_resolve_agent_driver(
     output = json.loads(capsys.readouterr().out)
     assert output["status"] == "completed"
     assert output["summary"] == "done via fake driver"
+
+
+# ---------------------------------------------------------------------------
+# Security & review regression checks
+# ---------------------------------------------------------------------------
+
+
+def test_verify_bundle_enforces_default_airlock_without_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bundle_path, _ = _build_signed_bundle(
+        tmp_path, changed_paths=[".github/workflows/ci.yml"]
+    )
+    monkeypatch.setenv("GLOVEBOX_SIGNING_KEY", "phase2-secret-key")
+
+    rc = main(["verify-bundle", "--bundle", str(bundle_path), "--json"])
+    assert rc == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["passed"] is False
+    assert any(".github/workflows/ci.yml" in err for err in result["errors"])
+
+
+def test_cloud_executors_reject_two_part_undeclared_schema_and_prod_hold() -> None:
+    from glovebox.adapters.databricks import DatabricksExecutor
+    from glovebox.adapters.snowflake import SnowflakeExecutor
+
+    class DummyConn:
+        def cursor(self) -> Any:
+            raise AssertionError("Should fail before executing SQL")
+
+    sf = SnowflakeExecutor(connection=DummyConn())
+    with pytest.raises(PermissionError, match="undeclared schema"):
+        sf.execute_readonly(
+            "SELECT * FROM secret_schema.users",
+            read_only_namespaces=["analytics"],
+            target_namespace="_sandbox_run1",
+            run_id="run1",
+        )
+    with pytest.raises(ValueError, match="non-sandbox"):
+        sf.hold_ttl("PROD_DB", 12)
+
+    dbx = DatabricksExecutor(connection=DummyConn())
+    with pytest.raises(PermissionError, match="undeclared schema"):
+        dbx.execute_readonly(
+            "SELECT * FROM secret_schema.users",
+            read_only_namespaces=["main.analytics"],
+            target_namespace="main._sandbox_run1",
+            run_id="run1",
+        )
+    with pytest.raises(ValueError, match="non-sandbox"):
+        dbx.hold_ttl("main.prod_schema", 12)
+
+
+def test_drivers_seeder_and_launcher_review_hardening(tmp_path: Path) -> None:
+    import socket
+
+    from glovebox.drivers import urllib_post_json
+    from glovebox.launcher import (
+        MAX_BROKER_REQUEST_BYTES,
+        HostBrokerBridge,
+        LaunchConfig,
+        build_container_command,
+    )
+    from glovebox.seeder import FixtureSeeder
+
+    with pytest.raises(ValueError, match="http or https"):
+        urllib_post_json("file:///etc/passwd", {}, {}, 5.0)
+
+    with pytest.raises(ValueError, match="Unsafe SQL identifier"):
+        FixtureSeeder(
+            output_dir=tmp_path / "out",
+            tables=["schema..table"],
+            source_dir=tmp_path,
+        )
+
+    cmd = build_container_command(LaunchConfig(workspace_dir=tmp_path), runtime="docker")
+    assert "GLOVEBOX_REQUIRE_HARDENED_PROC=1" in cmd
+
+    with pytest.raises(PermissionError):
+        build_container_command(
+            LaunchConfig(workspace_dir=tmp_path, extra_env={"PGPASSWORD": "secret"}),
+            runtime="docker",
+        )
+
+    class DummyBroker:
+        def dispatch(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            return {"tool": tool, "arguments": arguments}
+
+    with HostBrokerBridge(DummyBroker()) as bridge:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.connect(str(bridge.socket_path))
+            sock.sendall(b"x" * (MAX_BROKER_REQUEST_BYTES + 32) + b"\n")
+            resp = json.loads(sock.makefile("r", encoding="utf-8").readline())
+        assert resp["ok"] is False
+        assert "maximum frame size" in resp["error"]

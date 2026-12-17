@@ -25,7 +25,7 @@ from glovebox.protocols.engine import EngineAdapter
 from glovebox.protocols.seeder import DataSeeder, PiiTransform, Sanitizer, SeedReport
 from glovebox.protocols.snapshot import SnapshotArtifact
 
-_VALID_TABLE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
+_VALID_TABLE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")
 _VALID_FAKE_KINDS = frozenset({"email", "phone", "name", "ssn", "text", "uuid"})
 _FIRST_NAMES = (
     "Ada",

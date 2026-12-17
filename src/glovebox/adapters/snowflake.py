@@ -183,6 +183,12 @@ def _check_declared_read_namespaces(
                     raise PermissionError(
                         f"ad-hoc query references undeclared database {table.catalog!r}"
                     )
+            elif db:
+                db_allowed = db in allowed or any(item.endswith(f".{db}") for item in allowed)
+                if not db_allowed:
+                    raise PermissionError(
+                        f"ad-hoc query references undeclared schema {table.db!r}"
+                    )
 
 
 class SnowflakeExecutor:
@@ -398,9 +404,15 @@ class SnowflakeExecutor:
         retain_hours: int,
         *,
         run_id: str | None = None,
+        allowed_prefixes: Sequence[str] = ("_sandbox_", "clone_"),
     ) -> dict[str, Any]:
         """Extend retention metadata on a sandbox database and mark an active hold."""
         validate_snowflake_identifier(target_database, max_parts=1)
+        if not _matches_allowed_prefix(target_database, allowed_prefixes):
+            raise ValueError(
+                f"refusing to hold non-sandbox Snowflake database {target_database!r}; "
+                f"expected prefix in {tuple(allowed_prefixes)!r}"
+            )
         if retain_hours < 1:
             raise ValueError("retain_hours must be at least 1")
         if run_id is not None:
@@ -450,7 +462,8 @@ class SnowflakeExecutor:
         undeclared_targets: set[str] = set()
 
         for row in rows:
-            query_count += int(_case_insensitive_get(row, "query_count") or 1)
+            raw_query_count = _case_insensitive_get(row, "query_count")
+            query_count += 1 if raw_query_count is None else int(raw_query_count)
             bytes_scanned += int(_case_insensitive_get(row, "bytes_scanned") or 0)
             execution_time_ms += int(
                 _case_insensitive_get(
@@ -825,7 +838,16 @@ class SnowflakeEngineAdapter(CloudCarveOutAdapter):
         hours = retain_hours or self.retain_hours
         if hours is None or hours < 1:
             raise ValueError("retain_hours must be at least 1")
-        return self.executor.hold_ttl(self.target_namespace, hours, run_id=self.run_id)
+        return self.executor.hold_ttl(
+            self.target_namespace,
+            hours,
+            run_id=self.run_id,
+            allowed_prefixes=self._allowed_sandbox_prefixes(),
+        )
+
+    def hold(self, retain_hours: int | None = None) -> dict[str, Any]:
+        """Alias for hold_ttl matching BigQueryEngineAdapter and `glovebox hold`."""
+        return self.hold_ttl(retain_hours)
 
     def sweep_orphans(self, prefix: str, max_age_minutes: int) -> list[str]:
         self._validate_sweep_arguments(prefix, max_age_minutes)

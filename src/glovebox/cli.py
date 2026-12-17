@@ -465,7 +465,7 @@ def _cmd_hold(args: argparse.Namespace) -> int:
             f"retention hold: run={args.run_id} retainHours={args.retain_hours} "
             f"namespaceFamily={','.join(map(str, family))}"
         )
-        hold = getattr(adapter, "hold", None)
+        hold = getattr(adapter, "hold", None) or getattr(adapter, "hold_ttl", None)
         if not callable(hold):
             print("this engine adapter does not support retention holds; plan only")
             return 0
@@ -1134,8 +1134,6 @@ def _lifecycle(args: argparse.Namespace) -> int:
         elif args.command == "down":
             adapter.teardown()
             print(f"tore down {profile.engine} state")
-        elif args.command == "verify":
-            print("verification execution is not yet implemented")
     except AdapterNotBoundError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -1357,7 +1355,7 @@ def _cmd_verify_bundle(args: argparse.Namespace) -> int:
             writable_paths=writable_paths,
             protected_paths=protected_paths,
             allow_protected_paths=allow_protected_paths,
-            enforce_patch_airlock=bool(args.manifest),
+            enforce_patch_airlock=True,
             audit_log_path=audit_log_path,
             require_audit_chain=bool(args.require_audit_chain),
             max_snapshot_age_seconds=args.max_snapshot_age,
