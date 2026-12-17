@@ -5,8 +5,10 @@ from glovebox.adapters import (
     AdapterNotBoundError,
     BigQueryEngineAdapter,
     DatabricksEngineAdapter,
+    DatabricksExecutor,
     DuckDBEngineAdapter,
     SnowflakeEngineAdapter,
+    SnowflakeExecutor,
     get_engine_adapter,
 )
 from glovebox.audit_chain import (
@@ -43,6 +45,7 @@ from glovebox.collectors import (
     write_snapshot_attestation,
 )
 from glovebox.dbt_handler import DbtHostHandler
+from glovebox.drivers import GeminiDriver, OpenAICompatibleDriver, resolve_agent_driver
 from glovebox.envelope import DataEnvelope, OutputSpiller
 from glovebox.graphs import (
     AssetGraph,
@@ -53,6 +56,22 @@ from glovebox.graphs import (
     IntentNode,
     WorkerIntentProjection,
     build_worker_projection,
+)
+from glovebox.inspector import (
+    InspectionReport,
+    format_inspection_report,
+    inspect_audit_log,
+    inspect_bundle,
+)
+from glovebox.launcher import (
+    HostBrokerBridge,
+    LaunchConfig,
+    LaunchResult,
+    SandboxLauncher,
+    SandboxRuntimeKind,
+    UnixSocketBrokerClient,
+    build_container_command,
+    detect_container_runtime,
 )
 from glovebox.lockcheck import LockCheckReport, LockDriftItem, run_lock_check
 from glovebox.manifest import (
@@ -114,6 +133,12 @@ from glovebox.runtime_loop import (
     AgentTurnDriver,
     ClaudeAgentSDKDriver,
     HostSubprocessDriver,
+)
+from glovebox.seeder import (
+    DeterministicSanitizer,
+    FixtureSeeder,
+    ForeignKeyRelation,
+    PiiColumnRule,
 )
 from glovebox.sessions import SandboxCheckResult, SessionChainManager, SessionHandoff
 from glovebox.spcs import SpcsConfig, SpcsRenderBundle, render_spcs_bundle
@@ -184,9 +209,20 @@ __all__ = [
     "AdapterNotBoundError",
     "BigQueryEngineAdapter",
     "DatabricksEngineAdapter",
+    "DatabricksExecutor",
+    "DeterministicSanitizer",
     "DuckDBEngineAdapter",
+    "FixtureSeeder",
+    "ForeignKeyRelation",
+    "GeminiDriver",
     "GovernedTool",
+    "HostBrokerBridge",
+    "InspectionReport",
+    "LaunchConfig",
+    "LaunchResult",
+    "OpenAICompatibleDriver",
     "OrphanSweepPolicy",
+    "PiiColumnRule",
     "PinConfig",
     "PromptConfig",
     "ProdDiffResult",
@@ -196,14 +232,18 @@ __all__ = [
     "ReceiptGate",
     "SignatureVerifier",
     "SandboxCheckResult",
+    "SandboxLauncher",
+    "SandboxRuntimeKind",
     "SessionChainManager",
     "SessionHandoff",
     "SessionsConfig",
     "SeverityPolicyConfig",
     "WorkerIntentProjection",
+    "build_container_command",
     "build_worker_projection",
     "RolePromptResolver",
     "SnowflakeEngineAdapter",
+    "SnowflakeExecutor",
     "SpcsConfig",
     "SpcsRenderBundle",
     "SnapshotArtifact",
@@ -218,6 +258,7 @@ __all__ = [
     "TripwireEvent",
     "TripwireGuard",
     "TripwireTriggeredError",
+    "UnixSocketBrokerClient",
     "UpstreamSnapshot",
     "UpstreamSnapshotCollector",
     "TransformConfig",
@@ -229,14 +270,19 @@ __all__ = [
     "build_snapshot_attestation",
     "compute_entry_hash",
     "compare_duckdb_tables",
+    "detect_container_runtime",
     "evaluate_slim_escalation",
     "extract_patch_paths",
+    "format_inspection_report",
     "format_verify_markdown",
+    "inspect_audit_log",
+    "inspect_bundle",
     "load_manifest",
     "get_engine_adapter",
     "get_snapshot_collector",
     "render_spcs_bundle",
     "read_audit_chain_head",
+    "resolve_agent_driver",
     "resolve_role_prompt",
     "run_lock_check",
     "run_prod_diff",

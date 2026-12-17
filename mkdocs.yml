@@ -73,6 +73,9 @@ nav:
       - Quickstart: quickstart.md
       - Architecture: architecture.md
       - Agents & prompts: agents-and-prompts.md
+  - Guides:
+      - Launching Sandboxes: guides/launching-sandboxes.md
+      - Seeding & PII Masking: guides/seeding-and-pii.md
   - Deployments:
       - Compare deployment patterns: deployments/index.md
       - Transform engines: deployments/transform-engines.md

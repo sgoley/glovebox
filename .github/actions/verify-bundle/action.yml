@@ -1,0 +1,165 @@
+name: Verify Glovebox Bundle
+description: Verify a signed Glovebox ChangeBundle fail-closed and optionally upsert a PR summary comment.
+
+inputs:
+  bundle-path:
+    description: Path to change-bundle.json
+    required: true
+  audit-log-path:
+    description: Optional path to hash-chained tool-audit.jsonl
+    required: false
+    default: ""
+  signing-key:
+    description: Optional HMAC signing secret (injected via GLOVEBOX_SIGNING_KEY)
+    required: false
+    default: ""
+  require-audit-chain:
+    description: Require a valid audit chain commitment in the bundle
+    required: false
+    default: "true"
+  require-runtime-attestation:
+    description: Require runtime attestation metadata in the bundle
+    required: false
+    default: "false"
+  required-image-digest:
+    description: Optional pinned container image digest required in runtime attestation
+    required: false
+    default: ""
+  max-snapshot-age-seconds:
+    description: Optional maximum age in seconds for snapshot attestations
+    required: false
+    default: ""
+  post-pr-comment:
+    description: Upsert an idempotent PR comment on pull_request events
+    required: false
+    default: "true"
+  glovebox-ref:
+    description: Git ref used to install glovebox when not already available
+    required: false
+    default: "main"
+
+outputs:
+  verified:
+    description: Whether bundle verification succeeded ("true" or "false")
+    value: ${{ steps.verify.outputs.verified }}
+  markdown-path:
+    description: Path to the generated Markdown verification summary
+    value: ${{ steps.verify.outputs.markdown-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Verify Glovebox change bundle
+      id: verify
+      shell: bash
+      env:
+        GLOVEBOX_SIGNING_KEY: ${{ inputs.signing-key }}
+        INPUT_BUNDLE_PATH: ${{ inputs.bundle-path }}
+        INPUT_AUDIT_LOG_PATH: ${{ inputs.audit-log-path }}
+        INPUT_REQUIRE_AUDIT_CHAIN: ${{ inputs.require-audit-chain }}
+        INPUT_REQUIRE_RUNTIME_ATTESTATION: ${{ inputs.require-runtime-attestation }}
+        INPUT_REQUIRED_IMAGE_DIGEST: ${{ inputs.required-image-digest }}
+        INPUT_MAX_SNAPSHOT_AGE_SECONDS: ${{ inputs.max-snapshot-age-seconds }}
+        INPUT_GLOVEBOX_REF: ${{ inputs.glovebox-ref }}
+      run: |
+        set -euo pipefail
+
+        MARKDOWN_PATH="${RUNNER_TEMP:-/tmp}/glovebox-verify-bundle.md"
+        REPO_SLUG="${GITHUB_ACTION_REPOSITORY:-sgoley/glovebox}"
+        SERVER_URL="${GITHUB_SERVER_URL:-https://github.com}"
+
+        if command -v glovebox >/dev/null 2>&1; then
+          GLOVEBOX_CMD=(glovebox)
+        elif command -v uv >/dev/null 2>&1 && uv run glovebox --help >/dev/null 2>&1; then
+          GLOVEBOX_CMD=(uv run glovebox)
+        elif command -v uv >/dev/null 2>&1; then
+          GLOVEBOX_CMD=(
+            uv tool run
+            --from "git+${SERVER_URL}/${REPO_SLUG}.git@${INPUT_GLOVEBOX_REF}"
+            glovebox
+          )
+        else
+          python3 -m pip install --quiet "git+${SERVER_URL}/${REPO_SLUG}.git@${INPUT_GLOVEBOX_REF}"
+          GLOVEBOX_CMD=(python3 -m glovebox.cli)
+        fi
+
+        ARGS=(verify-bundle --bundle "$INPUT_BUNDLE_PATH" --markdown-out "$MARKDOWN_PATH")
+        if [ -n "${INPUT_AUDIT_LOG_PATH:-}" ]; then
+          ARGS+=(--audit-log "$INPUT_AUDIT_LOG_PATH")
+        fi
+        if [ "${INPUT_REQUIRE_AUDIT_CHAIN:-true}" = "true" ]; then
+          ARGS+=(--require-audit-chain)
+        fi
+        if [ "${INPUT_REQUIRE_RUNTIME_ATTESTATION:-false}" = "true" ]; then
+          ARGS+=(--require-runtime-attestation)
+        fi
+        if [ -n "${INPUT_REQUIRED_IMAGE_DIGEST:-}" ]; then
+          ARGS+=(--required-image-digest "$INPUT_REQUIRED_IMAGE_DIGEST")
+        fi
+        if [ -n "${INPUT_MAX_SNAPSHOT_AGE_SECONDS:-}" ]; then
+          ARGS+=(--max-snapshot-age "$INPUT_MAX_SNAPSHOT_AGE_SECONDS")
+        fi
+
+        set +e
+        "${GLOVEBOX_CMD[@]}" "${ARGS[@]}"
+        EXIT_CODE=$?
+        set -e
+
+        if [ "$EXIT_CODE" -eq 0 ]; then
+          echo "verified=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "verified=false" >> "$GITHUB_OUTPUT"
+        fi
+        echo "markdown-path=$MARKDOWN_PATH" >> "$GITHUB_OUTPUT"
+        echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+
+    - name: Upsert PR verification comment
+      if: always() && inputs.post-pr-comment == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ env.GITHUB_TOKEN || env.GH_TOKEN || github.token }}
+        MARKDOWN_PATH: ${{ steps.verify.outputs.markdown-path }}
+        VERIFIED: ${{ steps.verify.outputs.verified }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+
+        if [ -z "${GH_TOKEN:-}" ] || [ -z "${PR_NUMBER:-}" ]; then
+          echo "Skipping PR comment: GITHUB_TOKEN or pull_request.number is unavailable"
+          exit 0
+        fi
+
+        MARKER="<!-- glovebox-verify-bundle -->"
+        BODY_FILE="${RUNNER_TEMP:-/tmp}/glovebox-pr-comment.md"
+        {
+          echo "$MARKER"
+          if [ -n "${MARKDOWN_PATH:-}" ] && [ -s "$MARKDOWN_PATH" ]; then
+            cat "$MARKDOWN_PATH"
+          else
+            echo "### Glovebox bundle verification: ${VERIFIED:-false}"
+          fi
+        } > "$BODY_FILE"
+
+        EXISTING_ID="$(
+          gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+            --paginate \
+            --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" \
+            | head -n 1 || true
+        )"
+        if [ -n "$EXISTING_ID" ]; then
+          gh api \
+            --method PATCH \
+            "repos/${REPO}/issues/comments/${EXISTING_ID}" \
+            -F "body=@${BODY_FILE}" >/dev/null
+        else
+          gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$BODY_FILE" >/dev/null
+        fi
+
+    - name: Enforce bundle verification verdict
+      if: always() && (steps.verify.outputs.verified != 'true' || steps.verify.outputs.exit-code != '0')
+      shell: bash
+      env:
+        EXIT_CODE: ${{ steps.verify.outputs.exit-code }}
+      run: |
+        exit "${EXIT_CODE:-1}"

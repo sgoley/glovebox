@@ -1,6 +1,6 @@
 # Snowflake with Snowpark Container Services
 
-Snowpark Container Services (SPCS) can keep container execution, Snowflake identity, and warehouse data inside one account with no internet egress. Glovebox includes an SPCS manifest model and renderer. The generated specs and SQL are deployment inputs to review; this repository does not include a live Snowflake executor.
+Snowpark Container Services (SPCS) can keep container execution, Snowflake identity, and warehouse data inside one account with no internet egress. Glovebox includes an SPCS manifest model and renderer (`glovebox spcs render`), a host-side `SnowflakeExecutor` for live clone lifecycle and query enforcement, and `SnowflakeConformanceSubstrate` for TCK validation.
 
 ## Choose a service topology
 
@@ -59,3 +59,16 @@ The renderer produces `service_spec.yaml` for `single-service`, or `harness_spec
 The deployment SQL creates a Snowflake `TASK` on an hourly schedule to find and drop expired clone namespaces matching the configured `orphanSweep.namespacePrefix` and `maxAgeMinutes`. Keep the normal teardown path, but treat the task as a backstop for interrupted jobs and lost operator sessions. Verify that the task is started, its owner can see the metadata it needs, and its deletion scope is limited to Glovebox-owned prefixes.
 
 Before enabling a run, confirm the sandbox's fixtures mount is read-only, artifacts arrive at the intended stage, both service roles are least-privilege, and the orphan sweep is active. The normative account-specific prerequisites and bootstrap instructions remain in the repository's deploy guide: [SPCS deployment README](https://github.com/sgoley/glovebox/blob/main/deploy/spcs/README.md).
+
+## Host-side `SnowflakeExecutor` and conformance
+
+`glovebox.adapters.snowflake.SnowflakeExecutor` implements live Snowflake lifecycle and guarded SQL execution on the trusted host (via `snowflake.connector` or an injected DB-API connection). It supports SPCS OAuth authentication from `/snowflake/session/token` (`detect_spcs_environment()`) as well as host key-pair (`private_key_path`) authentication:
+
+- `provision_clone(...)`: creates a zero-copy `CREATE DATABASE ... CLONE ...` restricted to sandbox prefixes (`_sandbox_`, `clone_`), tags session `QUERY_TAG = 'glovebox_run_id:<run_id>'`, and records `glovebox_run_id`, `glovebox_expires_at`, and `glovebox_hold` database comment metadata with `DATA_RETENTION_TIME_IN_DAYS`.
+- `execute_readonly(...)`: enforces `validate_readonly_sql()`, `check_namespace_policy()`, and declared `readOnlyNamespaces` via `sqlglot` AST inspection, applies `STATEMENT_TIMEOUT_IN_SECONDS`, tags the session, and captures `query_id` and `bytes_scanned`.
+- `hold_ttl(...)`, `teardown(...)`, and `sweep_orphans(...)`: manage retention holds, prefix-guarded `DROP DATABASE IF EXISTS`, and age/expiration orphan cleanup while respecting active `glovebox_hold=true` databases.
+- `reconcile_jobs(...)`: queries `INFORMATION_SCHEMA.QUERY_HISTORY()` by `QUERY_TAG` and flags any undeclared write targets.
+
+Pass `--host-executor` (or `GLOVEBOX_HOST_EXECUTOR=1`) on the trusted host—or bind `SnowflakeEngineAdapter(..., executor=SnowflakeExecutor(...))` directly in Python. Glovebox refuses `--host-executor` whenever `GLOVEBOX_IN_SANDBOX=1` is present.
+
+For live TCK verification against a Snowflake test account, `conformance.substrates.snowflake.SnowflakeConformanceSubstrate` wraps `SnowflakeExecutor` and reads `GLOVEBOX_CONFORMANCE_SNOWFLAKE_*` (or `GLOVEBOX_SNOWFLAKE_*`) environment variables to execute baseline seeding, fingerprinting, write-boundary probes, `QUERY_HISTORY` reconciliation, and orphan sweeps.

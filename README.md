@@ -13,7 +13,7 @@
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.12%2B-3776AB?style=flat&colorA=222222" alt="Python 3.12+"></a>
   <a href="docker/duckdb_init.sql"><img src="https://img.shields.io/badge/duckdb-2.0-B45309?style=flat&colorA=222222" alt="DuckDB 2.0"></a>
   <a href="docker/Dockerfile"><img src="https://img.shields.io/badge/OCI-linux%2Famd64%20%C2%B7%20arm64-6E7681?style=flat&colorA=222222" alt="OCI linux/amd64 and arm64"></a>
-  <a href="#the-full-project-arc"><img src="https://img.shields.io/badge/status-abstract%20scaffold-CB3837?style=flat&colorA=222222" alt="Status: abstract scaffold"></a>
+  <a href="#the-full-project-arc"><img src="https://img.shields.io/badge/status-Phase%202%20runtime-2EA043?style=flat&colorA=222222" alt="Status: Phase 2 runtime"></a>
 </p>
 
 Code sandboxes can treat Git as the universe because their state, inputs, and outputs usually live in the repository. Data engineering cannot: correctness depends on mutable warehouse state, logical time, sanitized representative data, blast-radius controls, and upstream operational context that should never become a live credential inside the container.
@@ -43,12 +43,25 @@ uv run glovebox plan examples/hybrid-warehouse/glovebox.yaml --profile warehouse
 
 `validate` checks the manifest against the closed [`v1alpha1` JSON Schema](spec/glovebox.schema.json). `info` resolves inheritance and prints the effective runtime, clock, snapshots, tool policy, profiles, and verification gates. `plan` is the dry-run lifecycle contract: what the trusted harness owns, what the agent may invoke, and how state is reclaimed.
 
-The executable local lifecycle is intentionally small today:
+The local lifecycle, turnkey container launcher, PII-safe seeder, verification runner, and release-gating CLI are executable directly:
 
 ```bash
 uv run glovebox up examples/minimal-duckdb/glovebox.yaml --profile local
+uv run glovebox launch examples/minimal-duckdb/glovebox.yaml --profile local --dry-run
+uv run glovebox seed --source-dir ./raw --out-dir ./fixtures/seeded --tables customers,orders
+uv run glovebox verify examples/minimal-duckdb/glovebox.yaml --profile local --sign-key-env GLOVEBOX_SIGNING_KEY
+uv run glovebox verify-bundle --bundle .glovebox/artifacts/receipts/bundle.json --require-audit-chain
+uv run glovebox inspect --bundle .glovebox/artifacts/receipts/bundle.json --audit-log .glovebox/artifacts/tool-audit.jsonl
 uv run glovebox reset examples/minimal-duckdb/glovebox.yaml --profile local
 uv run glovebox down examples/minimal-duckdb/glovebox.yaml --profile local
+```
+
+Run the host-side Director + Worker loop with any supported driver (`subprocess`, `claude`, `openai`, `gemini`, `litellm`, or `openai-compatible`):
+
+```bash
+uv run glovebox run examples/hybrid-warehouse/glovebox.yaml \
+  --goal "Fix stg_orders null handling and verify tests pass" \
+  --driver gemini --driver-model gemini-2.5-flash --host-executor
 ```
 
 ### Pull and run the OCI layers
@@ -289,7 +302,7 @@ Strong built-in system prompts live under [`prompts/`](prompts/director.md): [`b
 
 ## Primary database adapters
 
-The specification defines four primary adapter contracts. The hardened local DuckDB adapter is executable today; cloud adapters are abstract contracts and dry-run planned surfaces until their Phase 2 executors land.
+The specification defines four primary adapter contracts. Local DuckDB runs hermetically; BigQuery, Snowflake (`SnowflakeExecutor`), and Databricks (`DatabricksExecutor`) execute host-side when explicitly bound with `--host-executor` (`GLOVEBOX_HOST_EXECUTOR=1`, always refused inside sandbox containers).
 
 | Adapter | Modes | Carve-out mechanism | Guardrails | Orphan sweep |
 | --- | --- | --- | --- | --- |
@@ -319,7 +332,7 @@ Transform tooling supports dbt Core, dbt Fusion, and SQLMesh. Adapter variants l
 | `sqlmesh-databricks` | `sqlmesh` plus Databricks adapter dependencies | SQLMesh Databricks/Unity Catalog dialect work |
 | `sqlmesh-postgres` | `sqlmesh` plus Postgres adapter dependencies | SQLMesh Postgres-compatible transformation work |
 
-All variants are multi-architecture (`linux/amd64`, `linux/arm64`), run as a non-root user, and expose the same mounts:
+All variants are multi-architecture (`linux/amd64`, `linux/arm64`), run as a non-root user, publish with keyless Cosign OIDC signatures plus build-provenance/SBOM attestations (`.github/workflows/images.yml`), and expose the same mounts:
 
 | Mount | Mode | Purpose |
 | --- | --- | --- |
@@ -334,27 +347,26 @@ Standard environment variables include `GLOVEBOX_WORKSPACE`, `GLOVEBOX_FIXTURES`
 
 ## The full project arc
 
-**Reality check:** Glovebox is currently a `v1alpha1` abstract scaffold, not a finished cloud control plane. The executable surface today includes schema validation, manifest inheritance, `validate` / `info` / `plan`, a hardened local DuckDB adapter with provision/reset/teardown and checkpoint primitives, a policy-enforcing governed-tool registry, orchestrator shim skeletons, and multi-architecture OCI build workflows. `seed` and `verify` are explicit extension points in the CLI; cloud executors, snapshot collectors, Arrow extraction, multi-tick execution, and the MCP surface are roadmap work.
+**Reality check:** Glovebox now ships the `v1alpha1` spec alongside executable Phase 2 runtime primitives: turnkey hardened container launch (`glovebox launch` with `SandboxLauncher` and `HostBrokerBridge` over `AF_UNIX`), deterministic PII-safe Parquet seeding (`glovebox seed`), multi-provider agent drivers (`OpenAICompatibleDriver`, `GeminiDriver`, `ClaudeAgentSDKDriver`, `HostSubprocessDriver`), host-side `BigQueryExecutor` / `SnowflakeExecutor` / `DatabricksExecutor` adapters, live conformance substrates (`S3IcebergConformanceSubstrate`, `SnowflakeConformanceSubstrate`, `DatabricksConformanceSubstrate`), fail-closed release gating (`glovebox verify-bundle`, `glovebox inspect`, `.github/actions/verify-bundle`, and `glovebox.shims.{airflow,dagster,prefect}`), keyless Cosign + SBOM image signing, and PyPI Trusted Publishing on `v*` tags.
 
-### Phase 1 — `v1alpha1` Abstract Spec & Core Scaffold — **current**
+### Phase 1 — `v1alpha1` Abstract Spec & Core Scaffold — **complete**
 
 - Normative specification and machine-validated JSON Schema.
 - Pydantic manifest model with closed-object validation and `extends` inheritance.
 - Abstract protocols for all 8 layers: runtime, state virtualization, seeding, logical time, shims, security/tooling, verification, and checkpointing.
-- Four primary database adapter contracts (`duckdb`, `bigquery`, `snowflake`, `databricks`) with a dry-run lifecycle planner; DuckDB is executable locally while cloud executors remain Phase 2 work.
+- Four primary database adapter contracts (`duckdb`, `bigquery`, `snowflake`, `databricks`) with deterministic planning and local DuckDB execution.
 - Dual-layer Director + Worker orchestration schema and built-in role prompt templates under `prompts/`.
 - Runtime defense contracts for code-owned nonce envelopes, spill bounds, dual-graph intent projections, two-tier budgets, fail-loop and anti-poll breakers, receipt-backed completion, and fail-closed `glovebox selftest` startup.
-- Governed-tool registry with policy enforcement and append-only audit records.
-- Airflow, Dagster, and Prefect shim skeletons.
 - Slim multi-architecture OCI image targets and GHCR publishing workflows.
 
-### Phase 2 — Concrete Cloud Brokers & Snapshot Collectors — `v0.2`
+### Phase 2 — Sandbox Launcher, Cloud Executors, Drivers & Release Gating — **current**
 
-- Host-side credential broker and egress proxy implementations.
-- Live carve-out executors for BigQuery, Snowflake, and Databricks.
-- Scheduled orphan-sweeper CLI for expired cloud namespaces.
-- Pre-launch collectors for Airflow, Dagster, Prefect, dbt artifacts, warehouse metadata, and catalog lineage.
-- Redaction pipelines that enforce `redactFields` before snapshots cross the container boundary.
+- Turnkey hardened container launcher (`glovebox launch`, `SandboxLauncher`) supporting `docker`, `podman`, and `apple-container` (`--network none`, `--read-only`, `--cap-drop ALL`, fail-closed env validation) with `HostBrokerBridge` and `UnixSocketBrokerClient` over `AF_UNIX`.
+- Deterministic PII-safe fixture seeding (`glovebox seed`, `FixtureSeeder`, `DeterministicSanitizer`) with FK-preserving slicing, read-only `0o444` Parquet outputs, and freshness attestations.
+- Multi-provider host-side agent drivers (`OpenAICompatibleDriver` for OpenAI/LiteLLM/local endpoints, `GeminiDriver`, `ClaudeAgentSDKDriver`, `HostSubprocessDriver`) wired to `glovebox run --driver`.
+- Host-side cloud executors (`BigQueryExecutor`, `SnowflakeExecutor`, `DatabricksExecutor`) and live conformance substrates (`S3IcebergConformanceSubstrate`, `SnowflakeConformanceSubstrate`, `DatabricksConformanceSubstrate`).
+- Fail-closed release gating and inspection (`glovebox verify-bundle`, `glovebox inspect`, `.github/actions/verify-bundle`, and ready-to-use `glovebox.shims.{airflow,dagster,prefect}` helpers).
+- Supply-chain hardening via PyPI Trusted Publishing (`.github/workflows/release.yml`) and keyless Cosign OIDC signing + build-provenance/SBOM attestations (`.github/workflows/images.yml`).
 
 ### Phase 3 — Arrow Carve-Out Extraction & Multi-Tick Seeding — `v0.3`
 

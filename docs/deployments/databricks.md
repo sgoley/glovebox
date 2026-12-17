@@ -1,6 +1,6 @@
 # Databricks Unity Catalog
 
-Unity Catalog can scope a run to a dedicated catalog or schema while preserving read-only access to shared upstream data. Delta and Iceberg shallow clones can reduce the cost of preparing a representative copy, subject to source format and workspace permissions. Glovebox's Databricks adapter currently emits a dry-run plan; the host broker must implement grants, SQL execution, reconciliation, and cleanup.
+Unity Catalog can scope a run to a dedicated catalog or schema while preserving read-only access to shared upstream data. Delta and Iceberg shallow clones reduce the cost of preparing a representative copy, subject to source format and workspace permissions. Glovebox provides `DatabricksEngineAdapter` for deterministic planning alongside `DatabricksExecutor` for host-side Unity Catalog execution and `DatabricksConformanceSubstrate` for TCK verification.
 
 ## Namespace and clone layout
 
@@ -17,6 +17,18 @@ Apply SQL warehouse size, auto-stop, concurrency, and statement timeout policies
 Reconcile the host tool ledger against `system.query.history` for the run's principal, time range, and query tags. Reject untagged or unaudited queries and reads from namespaces not declared by the profile. Attach an owner, run ID, creation time, and TTL to each sandbox schema or catalog.
 
 The orphan sweep scans only approved catalogs for schemas whose names use the configured sandbox prefix, checks expiration metadata, and drops expired run-owned objects. Follow the workspace's retention and shallow-clone rules when deleting; never use a global cleanup identity that can drop arbitrary shared schemas.
+
+## Host-side `DatabricksExecutor` and conformance
+
+`glovebox.adapters.databricks.DatabricksExecutor` executes Unity Catalog operations on the trusted host (via `databricks.sql` or an injected DB-API connection):
+
+- `provision_schema(...)`: creates `<catalog>.<schema>` only when `<schema>` matches the configured sandbox prefix (`_sandbox_` or `sandbox_*`), sets `glovebox_run_id`, `glovebox_expires_at`, and `glovebox_hold` in schema `COMMENT` and `DBPROPERTIES`, and materializes requested tables via `CREATE OR REPLACE TABLE ... SHALLOW CLONE ...`.
+- `execute_readonly(...)`: enforces `validate_readonly_sql()`, `check_namespace_policy()`, and declared `readOnlyNamespaces` via `sqlglot` AST checks, returning rows and capturing `statement_id` metadata.
+- `hold_ttl(...)`, `teardown(...)`, and `sweep_orphans(...)`: extend `DBPROPERTIES` expiration holds, execute prefix-guarded `DROP SCHEMA IF EXISTS ... CASCADE`, and sweep expired unheld schemas via `SHOW SCHEMAS` and `DESCRIBE SCHEMA EXTENDED`.
+
+On the trusted host, bind `DatabricksEngineAdapter(..., executor=DatabricksExecutor(...))` or opt in with `--host-executor` / `GLOVEBOX_HOST_EXECUTOR=1` (always rejected inside sandbox containers).
+
+For live TCK verification against a Databricks SQL warehouse, `conformance.substrates.databricks.DatabricksConformanceSubstrate` backs the five-phase conformance contract using `GLOVEBOX_CONFORMANCE_DATABRICKS_*` (or `GLOVEBOX_DATABRICKS_*`) configuration.
 
 ## Profile sketch
 

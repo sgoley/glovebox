@@ -6,12 +6,14 @@ import argparse
 import importlib
 import json
 import os
+import shlex
 import socket
 import sys
 import tempfile
 import uuid
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -23,12 +25,26 @@ from glovebox.adapters import (
 )
 from glovebox.bridge import extract_patch_paths
 from glovebox.broker import HostBroker
+from glovebox.drivers import resolve_agent_driver
+from glovebox.inspector import (
+    InspectionReport,
+    format_inspection_report,
+    inspect_audit_log,
+    inspect_bundle,
+)
+from glovebox.launcher import DEFAULT_SANDBOX_IMAGE, LaunchConfig, SandboxLauncher
 from glovebox.manifest import GloveboxManifest, Profile, load_manifest
 from glovebox.mcp_server import GloveboxMcpServer
 from glovebox.prompts import resolve_role_prompt
 from glovebox.protocols.engine import EngineAdapter
-from glovebox.receipts import collect_runtime_attestation
+from glovebox.receipts import ChangeBundle, collect_runtime_attestation, verify_bundle
 from glovebox.runtime_loop import AgentLoopRunner, ClaudeAgentSDKDriver, HostSubprocessDriver
+from glovebox.seeder import (
+    DeterministicSanitizer,
+    FixtureSeeder,
+    ForeignKeyRelation,
+    PiiColumnRule,
+)
 from glovebox.sessions import SandboxCheckResult, SessionChainManager, SessionHandoff
 from glovebox.spcs import render_spcs_bundle
 from glovebox.verifiers import format_verify_markdown, run_verification_suite
@@ -863,6 +879,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 print("  none")
             print("\nRuntime binding:")
             print(f"  adapter: {adapter_name}")
+            if getattr(args, "driver", None):
+                print(f"  driver: {args.driver}")
+            if getattr(args, "driver_model", None):
+                print(f"  driverModel: {args.driver_model}")
+            if getattr(args, "driver_base_url", None):
+                print(f"  driverBaseUrl: {args.driver_base_url}")
             print(f"  host: {host_name}")
             print(f"  workspace: {workspace}")
             print("\nMCP tool surface (director):")
@@ -889,27 +911,57 @@ def _cmd_run(args: argparse.Namespace) -> int:
             return 0
 
         runtime_config = runtime.config if runtime else {}
-        if adapter_name == "claude-agent-sdk":
-            mcp_command = [
-                "glovebox",
-                "mcp",
-                str(Path(args.manifest).expanduser().resolve()),
-                "--profile",
-                profile_name,
-                "--workspace",
-                str(workspace),
-                "--fixtures",
-                str(fixtures),
-                "--artifacts",
-                str(artifacts),
-            ]
-            if host_executor:
-                mcp_command.append("--host-executor")
+        manifest_dir = Path(args.manifest).expanduser().resolve().parent
+        mcp_command = [
+            "glovebox",
+            "mcp",
+            str(Path(args.manifest).expanduser().resolve()),
+            "--profile",
+            profile_name,
+            "--workspace",
+            str(workspace),
+            "--fixtures",
+            str(fixtures),
+            "--artifacts",
+            str(artifacts),
+        ]
+        if host_executor:
+            mcp_command.append("--host-executor")
+
+        driver_choice = getattr(args, "driver", None)
+        if driver_choice is not None:
+            director = manifest.agents.director if manifest.agents else None
+            driver_model = args.driver_model or (director.model if director else None)
+            if driver_choice == "claude":
+                driver = resolve_agent_driver(
+                    "claude",
+                    manifest=manifest,
+                    command=mcp_command,
+                    profile_name=profile_name,
+                    manifest_dir=manifest_dir,
+                )
+            elif driver_choice == "subprocess":
+                command = runtime_config.get("command")
+                if not command:
+                    raise ValueError(
+                        "agents.runtime.config.command is required for subprocess adapter"
+                    )
+                driver = resolve_agent_driver("subprocess", command=command)
+            else:
+                driver_kwargs: dict[str, Any] = {}
+                if driver_model:
+                    driver_kwargs["model"] = driver_model
+                if args.driver_base_url:
+                    driver_kwargs["base_url"] = args.driver_base_url
+                if args.driver_api_key_env:
+                    driver_kwargs["api_key_env"] = args.driver_api_key_env
+                driver = resolve_agent_driver(driver_choice, **driver_kwargs)
+        elif adapter_name == "claude-agent-sdk":
             driver = ClaudeAgentSDKDriver(
                 manifest,
                 mcp_command=mcp_command,
                 profile_name=profile_name,
-                manifest_dir=Path(args.manifest).expanduser().resolve().parent,
+                manifest_dir=manifest_dir,
             )
         elif adapter_name == "subprocess":
             command = runtime_config.get("command")
@@ -930,7 +982,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             fixtures_dir=fixtures,
             artifacts_dir=artifacts,
             run_id=run_id,
-            manifest_dir=Path(args.manifest).expanduser().resolve().parent,
+            manifest_dir=manifest_dir,
         )
         result = runner.run(args.goal)
         print(json.dumps(result, sort_keys=True, indent=2, default=str))
@@ -1082,8 +1134,6 @@ def _lifecycle(args: argparse.Namespace) -> int:
         elif args.command == "down":
             adapter.teardown()
             print(f"tore down {profile.engine} state")
-        elif args.command == "seed":
-            print("seed execution is not yet implemented")
         elif args.command == "verify":
             print("verification execution is not yet implemented")
     except AdapterNotBoundError as exc:
@@ -1093,6 +1143,396 @@ def _lifecycle(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 1
     return 0
+
+
+def _manifest_airlock_options(
+    manifest: GloveboxManifest,
+) -> tuple[list[str] | None, list[str] | None, list[str] | None]:
+    protected_paths = (
+        list(manifest.sessions.protected_paths)
+        if manifest.sessions and manifest.sessions.protected_paths
+        else None
+    )
+    allow_protected_paths = (
+        list(manifest.sessions.allow_protected_paths)
+        if manifest.sessions and manifest.sessions.allow_protected_paths
+        else None
+    )
+    collected_writable: list[str] = []
+    if manifest.runtime and manifest.runtime.agent_slot:
+        collected_writable.extend(manifest.runtime.agent_slot.writable_paths)
+    if manifest.agents:
+        if manifest.agents.director:
+            collected_writable.extend(manifest.agents.director.writable_paths)
+        for worker in manifest.agents.workers.values():
+            collected_writable.extend(worker.writable_paths)
+    writable_paths = list(dict.fromkeys(collected_writable)) if collected_writable else None
+    return writable_paths, protected_paths, allow_protected_paths
+
+
+def _load_json_list_arg(raw: str | None, label: str) -> list[dict[str, Any]]:
+    if raw is None or not str(raw).strip():
+        return []
+    text = str(raw).strip()
+    if text.startswith("["):
+        parsed = json.loads(text)
+    else:
+        path = Path(text).expanduser()
+        if path.is_file():
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+        elif path.exists():
+            raise ValueError(f"{label} path is not a file: {path}")
+        else:
+            raise FileNotFoundError(f"{label} file not found: {path}")
+    if not isinstance(parsed, list) or not all(isinstance(item, dict) for item in parsed):
+        raise ValueError(f"{label} must be a JSON list of objects")
+    return parsed
+
+
+def _write_markdown_report(path_str: str, report: InspectionReport) -> None:
+    md_path = Path(path_str).expanduser()
+    md_path.parent.mkdir(parents=True, exist_ok=True)
+    md_path.write_text(format_inspection_report(report, fmt="markdown"), encoding="utf-8")
+
+
+def _cmd_launch(args: argparse.Namespace) -> int:
+    try:
+        pos_manifest = getattr(args, "manifest", None)
+        opt_manifest = getattr(args, "manifest_file", None)
+        if pos_manifest and opt_manifest and pos_manifest != opt_manifest:
+            raise ValueError(
+                "Specify manifest either positionally or via -f/--manifest, not both"
+            )
+        explicit_manifest = opt_manifest or pos_manifest
+        workspace = Path(args.workspace or ".").expanduser().resolve()
+
+        manifest: GloveboxManifest | None = None
+        if explicit_manifest is not None:
+            manifest = _load(explicit_manifest)
+        else:
+            for candidate in (Path("glovebox.yaml"), workspace / "glovebox.yaml"):
+                if candidate.is_file():
+                    manifest = load_manifest(candidate)
+                    break
+
+        host_executor = _resolve_host_executor(args)
+        selected_profile_name: str | None = args.profile
+        selected_profile: Profile | None = None
+        if manifest is not None:
+            selected_profile_name, selected_profile = _select_profile(manifest, args.profile)
+        elif args.provision or host_executor:
+            raise ValueError(
+                "glovebox launch requires a manifest when --provision or --host-executor is set"
+            )
+
+        run_id = f"run-{uuid.uuid4().hex[:12]}"
+        fixtures_dir = Path(args.fixtures).expanduser().resolve() if args.fixtures else None
+        state_dir = Path(args.state_dir).expanduser().resolve() if args.state_dir else None
+        broker_socket = (
+            Path(args.broker_socket).expanduser().resolve() if args.broker_socket else None
+        )
+
+        extra_env: dict[str, str] = {}
+        for entry in getattr(args, "env", None) or []:
+            if "=" not in entry:
+                raise ValueError(f"Invalid --env entry (expected KEY=VALUE): {entry!r}")
+            key, val = entry.split("=", 1)
+            extra_env[key] = val
+
+        dash_cmd = list(getattr(args, "launch_command", None) or [])
+        cmd_str = getattr(args, "command_str", None)
+        if dash_cmd and cmd_str:
+            raise ValueError(
+                "Specify container command either with --command or after '--', not both"
+            )
+        command: tuple[str, ...] = (
+            tuple(dash_cmd)
+            if dash_cmd
+            else tuple(shlex.split(cmd_str))
+            if cmd_str
+            else ()
+        )
+
+        image = args.image
+        if not image:
+            if manifest is not None and manifest.runtime and manifest.runtime.base:
+                image = manifest.runtime.base
+            else:
+                image = DEFAULT_SANDBOX_IMAGE
+
+        adapter = None
+        if selected_profile is not None and (args.provision or host_executor):
+            adapter = get_engine_adapter(
+                selected_profile,
+                state_dir or (workspace / ".glovebox" / "state"),
+                run_id=run_id,
+                bind_host_executor=host_executor,
+            )
+
+        broker = None
+        if manifest is not None and not args.dry_run:
+            broker = _host_broker(
+                manifest,
+                selected_profile_name,
+                workspace,
+                fixtures_dir or (workspace / ".glovebox" / "fixtures"),
+                workspace / ".glovebox" / "artifacts",
+                run_id,
+                bind_host_executor=host_executor,
+            )
+
+        config = LaunchConfig(
+            image=image,
+            workspace_dir=workspace,
+            fixtures_dir=fixtures_dir,
+            state_dir=state_dir,
+            broker_socket_path=broker_socket,
+            command=command,
+            runtime=args.runtime,
+            readonly_workspace=bool(args.readonly_workspace),
+            allow_network=bool(args.allow_network),
+            extra_env=extra_env,
+            run_selftest=not bool(args.no_selftest),
+            profile_name=selected_profile_name,
+            run_id=run_id,
+        )
+        launcher = SandboxLauncher(manifest, broker=broker, adapter=adapter)
+        result = launcher.launch(
+            config,
+            dry_run=bool(args.dry_run),
+            provision_adapter=bool(args.provision),
+            teardown_adapter=not bool(args.no_teardown),
+        )
+        if args.json:
+            print(json.dumps(asdict(result), sort_keys=True, default=str))
+        else:
+            print(f"run_id: {result.run_id}")
+            print(f"runtime: {result.runtime}")
+            print(f"dry_run: {str(result.dry_run).lower()}")
+            print(f"exit_code: {result.exit_code}")
+            print("command: " + " ".join(shlex.quote(part) for part in result.command))
+            if result.stdout:
+                print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+            if result.stderr:
+                print(
+                    result.stderr,
+                    file=sys.stderr,
+                    end="" if result.stderr.endswith("\n") else "\n",
+                )
+        return int(result.exit_code)
+    except (
+        AdapterNotBoundError,
+        FileExistsError,
+        KeyError,
+        OSError,
+        PermissionError,
+        RuntimeError,
+        ValueError,
+    ) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+def _cmd_verify_bundle(args: argparse.Namespace) -> int:
+    bundle_path = Path(args.bundle).expanduser().resolve()
+    audit_log_path = Path(args.audit_log).expanduser().resolve() if args.audit_log else None
+    secret_key = os.environ.get(args.signing_key_env) or None
+    try:
+        writable_paths: list[str] | None = None
+        protected_paths: list[str] | None = None
+        allow_protected_paths: list[str] | None = None
+        if args.manifest:
+            manifest = _load(args.manifest)
+            writable_paths, protected_paths, allow_protected_paths = _manifest_airlock_options(
+                manifest
+            )
+
+        bundle = ChangeBundle.load(bundle_path)
+        verdict = verify_bundle(
+            bundle,
+            secret_key=secret_key,
+            expected_commit_sha=args.expected_git_sha,
+            required_image_digest=args.required_image_digest,
+            allow_unsigned=False,
+            writable_paths=writable_paths,
+            protected_paths=protected_paths,
+            allow_protected_paths=allow_protected_paths,
+            enforce_patch_airlock=bool(args.manifest),
+            audit_log_path=audit_log_path,
+            require_audit_chain=bool(args.require_audit_chain),
+            max_snapshot_age_seconds=args.max_snapshot_age,
+        )
+        errors = list(verdict.errors)
+        passed = verdict.passed
+        if args.require_runtime_attestation and (
+            not isinstance(bundle.runtime_attestation, dict) or not bundle.runtime_attestation
+        ):
+            errors.append("Change bundle is missing required runtime_attestation")
+            passed = False
+
+        if args.markdown_out:
+            report = inspect_bundle(
+                bundle_path,
+                audit_log_path=audit_log_path,
+                signing_key=secret_key,
+            )
+            report.verdict_ok = passed
+            for err in errors:
+                if err not in report.warnings:
+                    report.warnings.append(err)
+            _write_markdown_report(args.markdown_out, report)
+
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "passed": passed,
+                        "bundle_path": str(bundle_path),
+                        "audit_log_path": str(audit_log_path) if audit_log_path else None,
+                        "missing_gates": verdict.missing_gates,
+                        "failed_gates": verdict.failed_gates,
+                        "tampered_receipts": verdict.tampered_receipts,
+                        "errors": errors,
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+        else:
+            status_label = "PASS" if passed else "FAIL"
+            print(f"Bundle verification: {status_label} ({bundle_path})")
+            for err in errors:
+                print(f"  - {err}")
+        return 0 if passed else 1
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        if args.markdown_out:
+            fallback_report = InspectionReport(
+                bundle_path=str(bundle_path),
+                audit_log_path=str(audit_log_path) if audit_log_path else None,
+                verdict_ok=False,
+                signature_verified=False,
+                warnings=[str(exc)],
+            )
+            _write_markdown_report(args.markdown_out, fallback_report)
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "passed": False,
+                        "bundle_path": str(bundle_path),
+                        "audit_log_path": str(audit_log_path) if audit_log_path else None,
+                        "missing_gates": [],
+                        "failed_gates": [],
+                        "tampered_receipts": [],
+                        "errors": [str(exc)],
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+        else:
+            print(str(exc), file=sys.stderr)
+        return 1
+
+
+def _cmd_seed(args: argparse.Namespace) -> int:
+    try:
+        tables: list[str] = []
+        for raw in args.tables or []:
+            for part in str(raw).split(","):
+                cleaned = part.strip()
+                if cleaned:
+                    tables.append(cleaned)
+        if not tables and args.source_dir:
+            src_dir = Path(args.source_dir).expanduser()
+            if src_dir.is_dir():
+                tables = sorted(
+                    {
+                        entry.stem
+                        for entry in src_dir.iterdir()
+                        if entry.is_file() and entry.suffix.lower() in {".parquet", ".csv"}
+                    }
+                )
+
+        pii_rules = [
+            PiiColumnRule(
+                table=str(item["table"]),
+                column=str(item["column"]),
+                transform=item["transform"],
+                params=dict(item.get("params") or {}),
+            )
+            for item in _load_json_list_arg(args.pii_rules, "pii-rules")
+        ]
+        foreign_keys = [
+            ForeignKeyRelation(
+                child_table=str(item["child_table"]),
+                child_column=str(item["child_column"]),
+                parent_table=str(item["parent_table"]),
+                parent_column=str(item["parent_column"]),
+            )
+            for item in _load_json_list_arg(args.foreign_keys, "foreign-keys")
+        ]
+
+        sanitizer = DeterministicSanitizer(salt_env=args.salt_env)
+        seeder = FixtureSeeder(
+            output_dir=Path(args.out_dir).expanduser().resolve(),
+            tables=tables,
+            source_duckdb=Path(args.source_duckdb).expanduser().resolve()
+            if args.source_duckdb
+            else None,
+            source_dir=Path(args.source_dir).expanduser().resolve()
+            if args.source_dir
+            else None,
+            pii_rules=pii_rules,
+            foreign_keys=foreign_keys,
+            sample_rows=args.sample_rows,
+            sanitizer=sanitizer,
+            emit_attestation=not bool(args.no_attestation),
+            max_staleness_seconds=args.max_staleness_seconds,
+        )
+        report = seeder.seed_to_directory()
+        if args.json:
+            print(json.dumps(asdict(report), indent=2, sort_keys=True, default=str))
+        else:
+            print(
+                f"seeded {len(report.tables)} table(s), {report.rows_loaded} total row(s) "
+                f"-> {report.details.get('output_dir', args.out_dir)}"
+            )
+            counts = report.details.get("table_row_counts", {})
+            files = report.details.get("files", {})
+            for table in report.tables:
+                print(f"  - {table}: {counts.get(table, 0)} row(s) ({files.get(table, '')})")
+            if report.sanitized_fields:
+                print("sanitized fields: " + ", ".join(report.sanitized_fields))
+            if report.details.get("attestation_path"):
+                print(f"attestation: {report.details['attestation_path']}")
+        return 0
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+def _cmd_inspect(args: argparse.Namespace) -> int:
+    try:
+        if not args.bundle and not args.audit_log:
+            raise ValueError("glovebox inspect requires at least one of --bundle or --audit-log")
+        signing_key = os.environ.get(args.signing_key_env) or None
+        if args.bundle:
+            report = inspect_bundle(
+                Path(args.bundle).expanduser().resolve(),
+                audit_log_path=Path(args.audit_log).expanduser().resolve()
+                if args.audit_log
+                else None,
+                signing_key=signing_key,
+            )
+        else:
+            report = inspect_audit_log(Path(args.audit_log).expanduser().resolve())
+        rendered = format_inspection_report(report, fmt=args.format)
+        print(rendered, end="" if rendered.endswith("\n") else "\n")
+        return 0
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1150,8 +1590,66 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--workspace", help="Workspace directory")
     run.add_argument("--fixtures", help="Read-only fixture directory")
     run.add_argument("--artifacts", help="Artifact output directory")
+    run.add_argument(
+        "--driver",
+        choices=("subprocess", "claude", "openai", "gemini", "litellm", "openai-compatible"),
+        help="Agent turn driver provider",
+    )
+    run.add_argument("--driver-model", help="Model name override for the selected agent driver")
+    run.add_argument("--driver-base-url", help="Base URL override for HTTP-based agent drivers")
+    run.add_argument(
+        "--driver-api-key-env",
+        help="Environment variable name holding the API key for the agent driver",
+    )
     add_host_executor_option(run)
     run.set_defaults(handler=_cmd_run)
+
+    launch = subcommands.add_parser("launch", help="Launch an isolated Glovebox sandbox container")
+    launch.add_argument(
+        "manifest", nargs="?", default=None, help="Path to glovebox.yaml (optional)"
+    )
+    launch.add_argument(
+        "-f", "--manifest", dest="manifest_file", default=None, help="Path to glovebox.yaml"
+    )
+    launch.add_argument("--profile", help="Profile to use")
+    launch.add_argument("--image", help="Container image override")
+    launch.add_argument(
+        "--runtime",
+        choices=("docker", "podman", "apple-container"),
+        help="Container runtime CLI",
+    )
+    launch.add_argument("--workspace", default=".", help="Workspace directory to mount")
+    launch.add_argument("--fixtures", help="Read-only fixture directory to mount")
+    launch.add_argument("--state-dir", help="Writable state directory to mount")
+    launch.add_argument("--broker-socket", help="Host broker Unix domain socket path")
+    launch.add_argument(
+        "--readonly-workspace", action="store_true", help="Mount workspace read-only"
+    )
+    launch.add_argument(
+        "--allow-network", action="store_true", help="Allow container network egress"
+    )
+    launch.add_argument(
+        "--no-selftest", action="store_true", help="Disable container startup selftest"
+    )
+    launch.add_argument("--dry-run", action="store_true", help="Plan container launch only")
+    launch.add_argument(
+        "--provision", action="store_true", help="Provision engine adapter before container launch"
+    )
+    launch.add_argument(
+        "--no-teardown", action="store_true", help="Skip engine adapter teardown after container"
+    )
+    launch.add_argument(
+        "-e",
+        "--env",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Extra environment variable for the container (credential keys are rejected)",
+    )
+    launch.add_argument("--command", dest="command_str", help="Command string to run in container")
+    add_host_executor_option(launch)
+    launch.add_argument("--json", action="store_true", help="Output launch result as JSON")
+    launch.set_defaults(handler=_cmd_launch)
 
     spcs = subcommands.add_parser("spcs", help="Snowpark Container Services utilities")
     spcs_commands = spcs.add_subparsers(dest="spcs_command", required=True)
@@ -1260,7 +1758,108 @@ def build_parser() -> argparse.ArgumentParser:
     snapshot_pull.add_argument("--out-dir", help="Snapshot output directory")
     snapshot_pull.set_defaults(handler=_cmd_snapshot_pull)
 
-    for command in ("up", "seed", "reset", "down"):
+    verify_bundle_cmd = subcommands.add_parser(
+        "verify-bundle", help="Verify a signed ChangeBundle fail-closed"
+    )
+    verify_bundle_cmd.add_argument("--bundle", required=True, help="Path to change-bundle.json")
+    verify_bundle_cmd.add_argument("--audit-log", help="Optional path to tool-audit.jsonl")
+    verify_bundle_cmd.add_argument(
+        "--signing-key-env",
+        default="GLOVEBOX_SIGNING_KEY",
+        help="Environment variable containing the HMAC signing key",
+    )
+    verify_bundle_cmd.add_argument(
+        "--require-audit-chain",
+        action="store_true",
+        help="Require a valid audit chain commitment in the bundle",
+    )
+    verify_bundle_cmd.add_argument(
+        "--require-runtime-attestation",
+        action="store_true",
+        help="Require runtime attestation metadata in the bundle",
+    )
+    verify_bundle_cmd.add_argument(
+        "--required-image-digest", help="Pinned container image digest required in attestation"
+    )
+    verify_bundle_cmd.add_argument(
+        "--max-snapshot-age",
+        type=int,
+        help="Maximum allowed snapshot attestation age in seconds",
+    )
+    verify_bundle_cmd.add_argument("--expected-git-sha", help="Expected git commit SHA")
+    verify_bundle_cmd.add_argument(
+        "--manifest",
+        help="Optional glovebox.yaml for Bridge airlock protected/writable path enforcement",
+    )
+    verify_bundle_cmd.add_argument(
+        "--markdown-out", help="Optional path to write a Markdown verification summary"
+    )
+    verify_bundle_cmd.add_argument("--json", action="store_true", help="Output result as JSON")
+    verify_bundle_cmd.set_defaults(handler=_cmd_verify_bundle)
+
+    seed = subcommands.add_parser(
+        "seed", help="Materialize deterministic PII-safe read-only Parquet fixtures"
+    )
+    seed.add_argument("--source-duckdb", help="Path to source DuckDB database")
+    seed.add_argument("--source-dir", help="Directory containing source Parquet/CSV files")
+    seed.add_argument("--out-dir", required=True, help="Output directory for Parquet fixtures")
+    seed.add_argument(
+        "--tables",
+        action="append",
+        default=[],
+        help="Comma-separated or repeated table names to seed",
+    )
+    seed.add_argument(
+        "--pii-rules",
+        help="JSON file path or inline JSON list of {table, column, transform, params}",
+    )
+    seed.add_argument(
+        "--foreign-keys",
+        help=(
+            "JSON file path or inline JSON list of "
+            "{child_table, child_column, parent_table, parent_column}"
+        ),
+    )
+    seed.add_argument(
+        "--sample-rows", type=int, default=1000, help="Maximum sampled rows per table"
+    )
+    seed.add_argument(
+        "--salt-env",
+        default="GLOVEBOX_SEED_SALT",
+        help="Environment variable containing the HMAC sanitization salt",
+    )
+    seed.add_argument(
+        "--no-attestation",
+        action="store_true",
+        help="Do not write snapshot-attestation.json",
+    )
+    seed.add_argument(
+        "--max-staleness-seconds",
+        type=int,
+        help="Optional max staleness seconds recorded in snapshot attestation",
+    )
+    seed.add_argument("--json", action="store_true", help="Output seed report as JSON")
+    seed.set_defaults(handler=_cmd_seed)
+
+    inspect_cmd = subcommands.add_parser(
+        "inspect", help="Inspect a ChangeBundle and/or hash-chained audit log"
+    )
+    inspect_cmd.add_argument("--bundle", help="Path to change-bundle.json")
+    inspect_cmd.add_argument("--audit-log", help="Path to tool-audit.jsonl")
+    inspect_cmd.add_argument(
+        "--signing-key-env",
+        default="GLOVEBOX_SIGNING_KEY",
+        help="Environment variable containing the HMAC signing key",
+    )
+    inspect_cmd.add_argument(
+        "--format",
+        choices=("text", "markdown", "json"),
+        default="text",
+        help="Output format",
+    )
+    inspect_cmd.set_defaults(handler=_cmd_inspect)
+
+    for command in ("up", "reset", "down"):
         lifecycle = subcommands.add_parser(command, help=f"{command} sandbox lifecycle")
         _manifest_arg(lifecycle)
         lifecycle.add_argument("--profile", help="Profile to use")
@@ -1273,8 +1872,23 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _split_launch_remainder(argv: list[str]) -> tuple[list[str], list[str]]:
+    if "--" not in argv:
+        return argv, []
+    dash_index = argv.index("--")
+    before = argv[:dash_index]
+    first_positional = next((arg for arg in before if not arg.startswith("-")), None)
+    if first_positional != "launch":
+        return argv, []
+    return before, argv[dash_index + 1 :]
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    parse_argv, launch_command = _split_launch_remainder(raw_argv)
+    args = build_parser().parse_args(parse_argv)
+    if launch_command:
+        args.launch_command = launch_command
     return int(args.handler(args))
 
 
